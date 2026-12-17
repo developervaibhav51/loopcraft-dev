@@ -791,7 +791,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     let (ppt, scroll, top_key) = (app.piano.px_per_tick, app.piano.scroll, app.piano.top_key);
     // The piano roll's own snap, or the toolbar's while it follows that.
-    let grid_step = set.snap.unwrap_or(app.session.view.snap).cell(STEP, project.beat_ticks(), project.bar_ticks());
+    let snap_mode = set.snap.unwrap_or(app.session.view.snap);
+    let grid_step = snap_mode.cell(STEP, project.beat_ticks(), project.bar_ticks());
+    // The time lines: steps, or the triplet grid while snapping to one.
+    let lines = if snap_mode.triplet() { grid_step } else { STEP };
     // The grid the note tools work on: the snap grid, or steps when snap is off.
     let tool_grid = match grid_step {
         1 => STEP,
@@ -1044,15 +1047,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let r = p.with_clip_rect(ruler);
     r.rect_filled(ruler, 0.0, t::RULER());
     let bar = project.bar_ticks();
-    let first = (scroll / STEP as f32).floor().max(0.0) as u32;
-    for step in first..first + (grid.width() / (STEP as f32 * ppt)).ceil() as u32 + 1 {
-        let tick = step * STEP;
+    let first = (scroll / lines as f32).floor().max(0.0) as u32;
+    for step in first..first + (grid.width() / (lines as f32 * ppt)).ceil() as u32 + 1 {
+        let tick = step * lines;
         let x = x_of(tick as f32);
         let color = if tick.is_multiple_of(bar) {
             t::GRID_BAR()
         } else if (tick % bar).is_multiple_of(project.beat_ticks()) {
             t::GRID_LINE().gamma_multiply(0.8)
-        } else if STEP as f32 * ppt > 7.0 {
+        } else if lines as f32 * ppt > 7.0 {
             t::GRID_LINE()
         } else {
             continue;
@@ -2119,7 +2122,7 @@ mod tests {
         assert_eq!(notes(&h).last().map(|n| n.0), Some(384), "following the toolbar: on the bar");
         // Its own grid: a step after the bar line, while the toolbar stays on bars.
         click(&mut h, "piano.snap");
-        click(&mut h, "piano.snap.2");
+        click(&mut h, "piano.snap.3");
         assert_eq!((h.state().session.view.piano.snap, h.state().session.view.snap), (Some(Snap::Step), Snap::Bar));
         click_cell(&mut h, 411.0, 64, Modifiers::NONE);
         assert_eq!(notes(&h).last().map(|n| n.0), Some(408));
@@ -2131,6 +2134,43 @@ mod tests {
         assert_eq!(h.state().session.view.piano.snap, None);
         click_cell(&mut h, 900.0, 67, Modifiers::NONE);
         assert_eq!(notes(&h).last().map(|n| n.0), Some(864));
+    }
+
+    #[test]
+    fn notes_snap_to_triplet_grids_and_keep_their_spacing() {
+        let dir = crate::rig::sandbox("piano-triplets");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("triplets.loopproj");
+        let mut h = harness();
+        let starts = |h: &Harness<'_, LoopcraftApp>| notes(h).iter().map(|n| n.0).collect::<Vec<_>>();
+        click(&mut h, "piano.snap");
+        click(&mut h, "piano.snap.4");
+        assert_eq!(h.state().session.view.piano.snap, Some(Snap::ThirdBeat));
+        for (tick, key) in [(5.0, 60), (40.0, 62), (70.0, 64)] {
+            click_cell(&mut h, tick, key, Modifiers::NONE);
+        }
+        assert_eq!(starts(&h), [0, 32, 64], "a third of a beat apart");
+        // The selected group moves one division and keeps its spacing; undo puts it back.
+        press(&mut h, Modifiers::COMMAND, Key::A);
+        press(&mut h, Modifiers::SHIFT, Key::ArrowRight);
+        assert_eq!(starts(&h), [32, 64, 96]);
+        h.state_mut().exec("edit.undo", json!({}));
+        h.run_steps(2);
+        assert_eq!(starts(&h), [0, 32, 64]);
+        // A sixth of a beat: 16 ticks, and Alt off the grid.
+        click(&mut h, "piano.snap");
+        click(&mut h, "piano.snap.2");
+        assert_eq!(h.state().session.view.piano.snap, Some(Snap::SixthBeat));
+        click_cell(&mut h, 120.0, 65, Modifiers::NONE);
+        click_cell(&mut h, 150.0, 67, Modifiers::ALT);
+        assert_eq!(starts(&h)[3..], [112, 150]);
+        // Saved and opened again, where they were put.
+        let saved = notes(&h);
+        h.state_mut().exec("file.saveAs", json!({"path": path})).unwrap();
+        h.state_mut().exec("note.removeMany", json!({"channel": 0, "indexes": [0, 1, 2, 3, 4]}));
+        h.state_mut().exec("file.open", json!({"path": path})).unwrap();
+        h.run_steps(2);
+        assert_eq!(notes(&h), saved);
     }
 
     #[test]

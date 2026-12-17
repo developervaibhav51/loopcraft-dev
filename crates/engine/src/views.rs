@@ -91,17 +91,26 @@ pub enum Snap {
     /// Each editor's own grid: steps in the piano roll, beats in the playlist.
     #[default]
     Auto,
+    /// Sixth-beat triplets: two to each third of a beat.
+    SixthBeat,
     Step,
+    /// Third-beat triplets: three to the beat.
+    ThirdBeat,
     Beat,
     Bar,
     None,
 }
 
 impl Snap {
+    /// Every setting, finest grid first after Line.
+    pub const ALL: [Snap; 7] = [Snap::Auto, Snap::SixthBeat, Snap::Step, Snap::ThirdBeat, Snap::Beat, Snap::Bar, Snap::None];
+
     pub fn label(self) -> &'static str {
         match self {
             Snap::Auto => "Line",
+            Snap::SixthBeat => "1/6 beat",
             Snap::Step => "Step",
+            Snap::ThirdBeat => "1/3 beat",
             Snap::Beat => "Beat",
             Snap::Bar => "Bar",
             Snap::None => "(none)",
@@ -113,21 +122,24 @@ impl Snap {
     pub fn cell(self, auto: u32, beat: u32, bar: u32) -> u32 {
         match self {
             Snap::Auto => auto,
+            Snap::SixthBeat => (beat / 6).max(1),
             Snap::Step => loopcraft_project::STEP,
+            Snap::ThirdBeat => (beat / 3).max(1),
             Snap::Beat => beat,
             Snap::Bar => bar.max(1),
             Snap::None => 1,
         }
     }
 
+    /// Whether its lines divide the beat in threes, off the editors' own step and beat lines.
+    pub fn triplet(self) -> bool {
+        matches!(self, Snap::SixthBeat | Snap::ThirdBeat)
+    }
+
+    /// The setting after it in `ALL`, round to the first.
     pub fn next(self) -> Self {
-        match self {
-            Snap::Auto => Snap::Step,
-            Snap::Step => Snap::Beat,
-            Snap::Beat => Snap::Bar,
-            Snap::Bar => Snap::None,
-            Snap::None => Snap::Auto,
-        }
+        let at = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
+        Self::ALL[(at + 1) % Self::ALL.len()]
     }
 }
 
@@ -392,6 +404,26 @@ mod tests {
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
         s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+    }
+
+    #[test]
+    fn triplet_snaps_divide_the_beat_in_threes_and_cycle_in_order() {
+        // 4/4 at 96 PPQ: a beat of 96, a bar of 384.
+        let cells: Vec<u32> = Snap::ALL.iter().map(|s| s.cell(7, 96, 384)).collect();
+        assert_eq!(cells, [7, 16, 24, 32, 96, 384, 1]);
+        // A sixth of a 6/8 beat (an eighth of 48 ticks), and never a grid of nothing.
+        assert_eq!((Snap::SixthBeat.cell(24, 48, 288), Snap::ThirdBeat.cell(24, 1, 1)), (8, 1));
+        assert_eq!(Snap::ALL.into_iter().filter(|s| s.triplet()).collect::<Vec<_>>(), [Snap::SixthBeat, Snap::ThirdBeat]);
+        let mut cycle = vec![Snap::Auto];
+        while cycle.len() <= Snap::ALL.len() {
+            cycle.push(cycle[cycle.len() - 1].next());
+        }
+        assert_eq!(cycle[..Snap::ALL.len()], Snap::ALL);
+        assert_eq!(cycle.last(), Some(&Snap::Auto));
+        assert_eq!((json!(Snap::ThirdBeat), serde_json::from_value::<Snap>(json!("sixthbeat")).ok()), (json!("thirdbeat"), Some(Snap::SixthBeat)));
+        let mut s = Session::default();
+        run(&mut s, "piano.snap", json!({"snap": "thirdbeat"}));
+        assert_eq!(s.view.piano.snap, Some(Snap::ThirdBeat));
     }
 
     #[test]

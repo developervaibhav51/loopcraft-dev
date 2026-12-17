@@ -909,6 +909,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if b / 4 % 2 == 1 {
             g.rect_filled(Rect::from_min_max(pos2(x, grid.top()), pos2(x + wide, grid.bottom())), 0.0, t::GRID_ALT());
         }
+        // A triplet snap's lines between the beats, while they stand apart.
+        let sub = mode.cell(s.beat, s.beat, s.len);
+        if mode.triplet() && sub as f32 * ppt > 7.0 {
+            for at in (sub..s.len).step_by(sub as usize).filter(|at| !at.is_multiple_of(s.beat)) {
+                let tx = x + at as f32 * ppt;
+                g.line_segment([pos2(tx, grid.top()), pos2(tx, grid.bottom())], line(t::GRID_LINE().gamma_multiply(0.5)));
+            }
+        }
         if wide > 28.0 {
             for beat in 1..s.beats {
                 let bx = x + (beat * s.beat) as f32 * ppt;
@@ -2284,7 +2292,7 @@ mod tests {
         assert_eq!(draw_at(&mut h, 411.0), Some(384));
         // A grid of its own, then back on the toolbar's, which it follows as that changes.
         click(&mut h, "playlist.snap");
-        click(&mut h, "playlist.snap.3");
+        click(&mut h, "playlist.snap.5");
         assert_eq!(h.state().session.view.arrange.snap, Some(Snap::Beat));
         assert_eq!(draw_at(&mut h, 1700.0), Some(1632));
         click(&mut h, "playlist.snap");
@@ -2295,12 +2303,54 @@ mod tests {
     }
 
     #[test]
+    fn clips_snap_to_triplet_grids_and_keep_their_spacing() {
+        use crate::rig::Rig;
+        use loopcraft_engine::views::Snap;
+        let dir = crate::rig::sandbox("playlist-triplets");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("triplets.loopproj");
+        let mut rig = Rig::with(Session::default(), 0.1);
+        rig.h.state_mut().playlist.px_per_tick = 1.0;
+        rig.frames(2);
+        let at = |rig: &Rig, tick: f32, track: usize| {
+            let (grid, view) = (rig.rect("playlist.grid"), &rig.app().playlist);
+            pos2(grid.left() + (tick - view.scroll) * view.px_per_tick, rig.rect(&format!("playlist.track{track}.head")).center().y)
+        };
+        let starts = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
+        rig.click("playlist.snap");
+        rig.click("playlist.snap.4");
+        assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::ThirdBeat));
+        for (track, tick) in [(0, 5.0), (1, 40.0), (2, 70.0)] {
+            rig.click_at(at(&rig, tick, track), json!({}));
+        }
+        assert_eq!(starts(&rig), [0, 32, 64], "a third of a beat apart");
+        // The selected group dragged one division keeps its spacing; undo puts it back.
+        rig.h.state_mut().playlist.selected = vec![0, 1, 2];
+        rig.drag(at(&rig, 10.0, 0), at(&rig, 46.0, 0));
+        assert_eq!(starts(&rig), [32, 64, 96]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(starts(&rig), [0, 32, 64]);
+        // A sixth of a beat: 16 ticks, and Alt off the grid.
+        rig.click("playlist.snap");
+        rig.click("playlist.snap.2");
+        assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::SixthBeat));
+        rig.click_at(at(&rig, 120.0, 3), json!({}));
+        rig.click_at(at(&rig, 150.0, 4), json!({"alt": true}));
+        assert_eq!(starts(&rig)[3..], [112, 150]);
+        // Saved and opened again, where they were put.
+        rig.run("file.saveAs", json!({"path": path}));
+        rig.run("playlist.removeClip", json!({"clip": 0}));
+        rig.run("file.open", json!({"path": path}));
+        assert_eq!(starts(&rig), [0, 32, 64, 112, 150]);
+    }
+
+    #[test]
     fn playlist_snap_remains_accessible_after_narrowing_the_tiled_window() {
         use crate::rig::Rig;
         use loopcraft_engine::views::Snap;
         let mut rig = Rig::with(Session::default(), 0.1);
         rig.click("playlist.snap");
-        rig.click("playlist.snap.2");
+        rig.click("playlist.snap.3");
         assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::Step));
         rig.key("F7");
         rig.click("panel.playlist.tab");
@@ -2311,7 +2361,7 @@ mod tests {
         assert!(playlist.right() <= piano.left() && piano.right() <= rig.rect("panel.playlist.float").left());
         assert!(rig.rect("playlist.snap").top() >= playlist.bottom());
         rig.click("playlist.snap");
-        rig.click("playlist.snap.3");
+        rig.click("playlist.snap.5");
         assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::Beat));
         rig.click("panel.pianoRoll.tab");
         assert!(rig.has("piano.snap"));
