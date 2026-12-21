@@ -33,6 +33,29 @@ fn notes(rig: &Rig) -> Vec<(u32, u8, u32)> {
     notes
 }
 
+/// Where `tick` is on the `editor`'s grid ("playlist" or "piano"), and that grid.
+fn tick_x(rig: &Rig, editor: &str, tick: u32) -> (f32, egui::Rect) {
+    let grid = rig.rect(&format!("{editor}.grid"));
+    let (ppt, scroll) =
+        if editor == "playlist" { (rig.app().playlist.px_per_tick, rig.app().playlist.scroll) } else { (rig.app().piano.px_per_tick, rig.app().piano.scroll) };
+    (grid.left() + (tick as f32 - scroll) * ppt, grid)
+}
+
+/// Snaps the `editor` to `snap` and checks a guide runs down its grid at each of `ticks`.
+fn assert_guides(rig: &mut Rig, editor: &str, snap: &str, ticks: impl IntoIterator<Item = u32>) {
+    rig.run(&format!("{editor}.snap"), json!({"snap": snap}));
+    for tick in ticks {
+        let (x, grid) = tick_x(rig, editor, tick);
+        assert!(
+            rig.h.output().shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::LineSegment { points: [top, bottom], .. }
+                if (top.x - x).abs() < 0.01 && top.x == bottom.x && top.y == grid.top() && bottom.y == grid.bottom()
+            )),
+            "{editor} is missing the {snap} guide at tick {tick}"
+        );
+    }
+}
+
 #[test]
 fn triplet_guides_match_the_snap_divisions_at_default_zoom() {
     let mut rig = rig(bare());
@@ -41,21 +64,65 @@ fn triplet_guides_match_the_snap_divisions_at_default_zoom() {
             rig.key("F7");
         }
         for (snap, division) in [("thirdbeat", 32), ("sixthbeat", 16)] {
-            rig.run(&format!("{editor}.snap"), json!({"snap": snap}));
-            let grid = rig.rect(&format!("{editor}.grid"));
-            let ppt = if editor == "playlist" { rig.app().playlist.px_per_tick } else { rig.app().piano.px_per_tick };
-            for tick in (0..96).step_by(division) {
-                let x = grid.left() + tick as f32 * ppt;
-                assert!(
-                    rig.h.output().shapes.iter().any(|shape| matches!(&shape.shape,
-                        egui::Shape::LineSegment { points: [top, bottom], .. }
-                        if (top.x - x).abs() < 0.01 && top.x == bottom.x && top.y == grid.top() && bottom.y == grid.bottom()
-                    )),
-                    "{editor} is missing the {snap} guide at tick {tick}"
-                );
-            }
+            assert_guides(&mut rig, editor, snap, (0..96).step_by(division));
         }
     }
+}
+
+#[test]
+fn triplet_guides_stay_while_their_divisions_stand_apart_and_edits_land_on_them() {
+    // 6/8: a beat is an eighth (48 ticks), so the Playlist's sixth-beat snap is 8 ticks at its default zoom.
+    let mut session = bare();
+    let project = std::sync::Arc::make_mut(&mut session.project);
+    (project.beats_per_bar, project.beat_unit) = (6, 8);
+    let mut rig = rig(session);
+    assert_guides(&mut rig, "playlist", "sixthbeat", [8, 16]);
+    let (x, _) = tick_x(&rig, "playlist", 16);
+    let y = rig.rect("playlist.track0.head").center().y;
+    rig.click_at(pos2(x + 0.5, y), json!({}));
+    assert_eq!(rig.app().session.project.clips.last().map(|c| (c.track, c.start)), Some((0, 16)));
+
+    // 4/4 at 0.4 points a tick: the piano roll's 16-tick divisions are 6.4 points apart.
+    let mut rig = self::rig(bare());
+    rig.key("F7");
+    rig.h.state_mut().piano.px_per_tick = 0.4;
+    rig.frames(1);
+    assert_guides(&mut rig, "piano", "sixthbeat", [16, 32]);
+    let (x, grid) = tick_x(&rig, "piano", 32);
+    rig.click_at(pos2(x + 2.0, grid.center().y), json!({}));
+    assert_eq!(notes(&rig).first().map(|n| n.0), Some(32));
+}
+
+#[test]
+fn the_metronome_menu_changes_the_sound_without_toggling_playback_clicks() {
+    use loopcraft_audio::ClickSound;
+    let mut rig = rig(bare());
+    for (enabled, sound) in [(false, ClickSound::Wood), (true, ClickSound::Tick)] {
+        rig.send("ui.click", json!({"id": "options.metronome", "button": "secondary"}));
+        rig.click(&format!("options.metronome.menu.{sound:?}"));
+        assert_eq!(rig.app().session.with_renderer(|r| (r.metronome, r.click_sound)), (enabled, sound));
+        rig.click("options.metronome");
+        assert_eq!(rig.app().session.metronome, !enabled);
+    }
+}
+
+#[test]
+fn a_metronome_sound_that_cannot_be_saved_still_plays_and_says_so() {
+    use loopcraft_audio::ClickSound;
+    let dir = sandbox("unsaved-click");
+    let mut rig = rig(bare());
+    // A directory where the preferences file goes makes every save fail.
+    std::fs::create_dir_all(dir.join("prefs.json")).unwrap();
+    rig.send("ui.click", json!({"id": "options.metronome", "button": "secondary"}));
+    rig.click("options.metronome.menu.Wood");
+    assert_eq!(rig.app().session.with_renderer(|r| r.click_sound), ClickSound::Wood);
+    assert!(rig.app().status.contains("not saved"), "the toolbar: {}", rig.app().status);
+    rig.run("options.general", json!({}));
+    rig.click("settings.general.metronomeSound");
+    rig.click("settings.general.metronomeSound.2");
+    assert_eq!(rig.app().session.with_renderer(|r| r.click_sound), ClickSound::Cowbell);
+    assert!(rig.app().status.contains("not saved"), "Settings: {}", rig.app().status);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -544,6 +611,40 @@ fn a_count_in_comes_before_the_take_and_loop_record_replaces_lap_by_lap() {
 }
 
 #[test]
+fn a_count_in_of_two_bars_in_three_four_waits_six_beats_and_keeps_nothing_played_in_it() {
+    let mut session = bare();
+    session.execute("transport.tempo", &json!({"bpm": 120})).unwrap();
+    session.execute("pattern.timeSignature", &json!({"name": "3/4"})).unwrap();
+    let mut rig = rig(session);
+    use loopcraft_engine::recopts::LeadIn;
+
+    // The count-in switch's right-click menu chooses the bars, and turns it on.
+    let switch = rig.rect("options.precount").center();
+    rig.click_at(switch, json!({"button": "secondary"}));
+    rig.click("options.precount.menu.2Bars");
+    assert_eq!((rig.app().session.record.precount, rig.app().session.record.precount_bars), (true, 2), "{}", rig.app().status);
+
+    // Two bars of three beats are three seconds: a note played and let go in them is not kept.
+    let start = 96;
+    rig.run("transport.seek", json!({"tick": start}));
+    rig.run("transport.record", json!({}));
+    rig.run("transport.play", json!({}));
+    advance(&mut rig, 1.0);
+    hold(&mut rig, "X", 0.5);
+    rig.run("options.precount", json!({"bars": 1}));
+    advance(&mut rig, 1.25);
+    assert_eq!(transport(&rig), (true, f64::from(start), LeadIn::Count, true), "changing the choice leaves the current count running");
+    let hint_visible =
+        rig.h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(text) if text.galley.text() == "Counting in before recording"));
+    assert!(hint_visible, "the hint describes the running count after the choice changes");
+    assert!(notes(&rig).is_empty());
+    advance(&mut rig, 0.25);
+    assert_eq!(transport(&rig), (true, f64::from(start), LeadIn::None, true), "the six beats end at the chosen start tick");
+    hold(&mut rig, "Z", 0.5);
+    assert_eq!(notes(&rig), [(start, 60, 96)], "{}", rig.app().status);
+}
+
+#[test]
 fn step_entry_writes_typed_notes_at_the_cursor_while_the_song_stands() {
     let mut rig = rig(bare());
     rig.run("options.stepEdit", json!({"on": true}));
@@ -566,6 +667,108 @@ fn choose(rig: &mut Rig, path: &[&str]) {
     for id in path {
         rig.click(id);
     }
+}
+
+#[test]
+fn a_submenu_entry_is_read_as_a_menu_item_with_a_popup_and_whether_it_is_open() {
+    use egui::accesskit::{HasPopup, Role};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut rig = rig(bare());
+    let told = |rig: &Rig| {
+        let node = rig.h.get_by_label("Export").accesskit_node();
+        (node.role(), node.data().has_popup(), node.data().is_expanded())
+    };
+    rig.click("menu.file");
+    assert_eq!(told(&rig), (Role::MenuItem, Some(HasPopup::Menu), Some(false)), "File ▸ Export, closed");
+    rig.click("menu.file.sub.export");
+    assert!(rig.has("menu.file.export"));
+    assert_eq!(told(&rig), (Role::MenuItem, Some(HasPopup::Menu), Some(true)), "File ▸ Export, open");
+}
+
+#[test]
+fn assistive_technology_opens_a_submenu_by_expanding_its_entry_and_closes_it_by_collapsing_it() {
+    use egui::accesskit::{Action, ActionRequest};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut rig = rig(bare());
+    let expanded = |rig: &Rig| rig.h.get_by_label("Export").accesskit_node().data().is_expanded();
+    let act = |rig: &mut Rig, action: Action| {
+        let (target_node, target_tree) = rig.h.get_by_label("Export").accesskit_node().locate();
+        rig.h.event(egui::Event::AccessKitActionRequest(ActionRequest { action, target_node, target_tree, data: None }));
+        rig.frames(3);
+    };
+    rig.click("menu.file");
+    assert!(!rig.has("menu.file.export"));
+    act(&mut rig, Action::Expand);
+    assert!(rig.has("menu.file.export"), "expanding File ▸ Export opens it");
+    assert_eq!(expanded(&rig), Some(true));
+    act(&mut rig, Action::Collapse);
+    assert!(!rig.has("menu.file.export"), "collapsing File ▸ Export closes it");
+    assert_eq!(expanded(&rig), Some(false));
+}
+
+#[test]
+fn collapsing_a_submenus_entry_closes_it_when_the_entry_has_focus_or_the_pointer_rests_on_it() {
+    use egui::accesskit::{Action, ActionRequest};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut rig = rig(bare());
+    let expanded = |rig: &Rig| rig.h.get_by_label("Export").accesskit_node().data().is_expanded();
+    let act = |rig: &mut Rig, action: Action| {
+        let (target_node, target_tree) = rig.h.get_by_label("Export").accesskit_node().locate();
+        rig.h.event(egui::Event::AccessKitActionRequest(ActionRequest { action, target_node, target_tree, data: None }));
+        rig.frames(3);
+    };
+    // Focused: a click there would enter the submenu instead of closing it.
+    rig.click("menu.file");
+    act(&mut rig, Action::Expand);
+    assert!(rig.has("menu.file.export"));
+    rig.h.get_by_label("Export").focus();
+    rig.frames(3);
+    assert!(rig.h.get_by_label("Export").accesskit_node().is_focused(), "Export has focus");
+    act(&mut rig, Action::Collapse);
+    assert!(!rig.has("menu.file.export"), "collapsing a focused File ▸ Export closes it");
+    assert_eq!(expanded(&rig), Some(false));
+    // Under a resting pointer: hovering would open it again on the next frame.
+    let at = rig.h.get_by_label("Export").rect().center();
+    rig.h.hover_at(at);
+    rig.frames(3);
+    assert!(rig.has("menu.file.export"), "the pointer on File ▸ Export opens it");
+    act(&mut rig, Action::Collapse);
+    rig.frames(3);
+    assert!(!rig.has("menu.file.export"), "File ▸ Export stays shut under a pointer that rests on it");
+    assert_eq!(expanded(&rig), Some(false));
+    rig.h.hover_at(at + egui::vec2(1.0, 0.0));
+    rig.frames(3);
+    assert!(rig.has("menu.file.export"), "moving the pointer on File ▸ Export opens it again");
+}
+
+#[test]
+fn collapsing_a_submenus_entry_from_a_command_inside_it_gives_the_keyboard_back_to_the_entry() {
+    use egui::accesskit::{Action, ActionRequest};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut rig = rig(bare());
+    let export = |rig: &Rig| {
+        let node = rig.h.get_by_label("Export").accesskit_node();
+        (node.data().is_expanded(), node.is_focused())
+    };
+    let act = |rig: &mut Rig, action: Action| {
+        let (target_node, target_tree) = rig.h.get_by_label("Export").accesskit_node().locate();
+        rig.h.event(egui::Event::AccessKitActionRequest(ActionRequest { action, target_node, target_tree, data: None }));
+        rig.frames(3);
+    };
+    rig.click("menu.file");
+    act(&mut rig, Action::Expand);
+    rig.h.get_by_label("WAV file…").focus();
+    rig.frames(3);
+    assert!(rig.h.get_by_label("WAV file…").accesskit_node().is_focused(), "a command inside File ▸ Export has focus");
+    act(&mut rig, Action::Collapse);
+    assert!(!rig.has("menu.file.export"), "collapsing File ▸ Export closes it");
+    assert_eq!(export(&rig), (Some(false), true), "File ▸ Export is collapsed and has the keyboard");
+    // The arrows go on in File.
+    rig.key("ArrowDown");
+    rig.frames(3);
+    let at = rig.h.query_by(|node| node.is_focused()).map(|node| node.accesskit_node().label());
+    assert!(at.as_ref().is_some_and(|label| label.as_deref() != Some("Export")), "the arrow moved on in File: {at:?}");
+    assert!(rig.has("menu.file.sub.export"), "File stays open");
 }
 
 #[test]
@@ -770,6 +973,10 @@ fn a_dropped_project_a_backup_and_a_recent_project_ask_about_unsaved_work_first(
     rig.run("options.general", json!({}));
     rig.click("settings.general.reopen");
     assert_eq!(loopcraft_engine::prefs::reopen(), Some(at("second.loopproj")));
+    // And the drop-down that picks what the metronome clicks with.
+    rig.click("settings.general.metronomeSound");
+    rig.click("settings.general.metronomeSound.2");
+    assert_eq!(rig.app().session.with_renderer(|r| r.click_sound), loopcraft_audio::ClickSound::Cowbell);
     rig.run("options.reset", json!({}));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1034,6 +1241,7 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
     assert_eq!(rig.app().session.project.markers[1].kind, loopcraft_project::MarkerKind::Pause);
 
     // The arrangement key: a clone becomes the one shown, its name in the playlist's title.
+    rig.run("playlist.addClip", json!({"start": 0, "len": 384}));
     rig.click("playlist.arrangement");
     rig.click("playlist.arrangement.clone");
     assert_eq!((rig.app().session.project.arrangement, rig.app().session.project.markers.len()), (1, 2));
@@ -1043,12 +1251,42 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
     rig.click("playlist.arrangement");
     rig.click("playlist.arrangement.0");
     assert_eq!((rig.app().session.project.arrangement, rig.app().session.project.markers.len()), (0, 2));
+    // Layer in: the clone's clips are laid over this one's, which stay.
+    let clips = rig.app().session.project.clips.clone();
+    choose(&mut rig, &["playlist.arrangement", "playlist.arrangement.layer", "playlist.arrangement.layer1"]);
+    assert_eq!(rig.app().session.project.clips.len(), 2 * clips.len(), "{}", rig.app().status);
+    assert_eq!(rig.app().session.project.clips[..clips.len()], clips[..]);
 
     rig.run("help.about", json!({}));
     rig.click("about.diagnostics");
     assert_eq!(rig.app().notice, "Diagnostics copied");
     rig.click("about.contributors");
     assert!(rig.app().last_widgets.iter().any(|(id, _)| id.starts_with("about.contributor.")));
+}
+
+#[test]
+fn the_last_arrangement_can_be_layered_from_a_full_menu() {
+    let mut session = bare();
+    crate::rig::tiled(&mut session);
+    for _ in 1..loopcraft_project::MAX_ARRANGEMENTS {
+        session.execute("arrangement.add", &json!({})).unwrap();
+    }
+    session.execute("playlist.addClip", &json!({"start": 384})).unwrap();
+    session.execute("arrangement.select", &json!({"arrangement": 0})).unwrap();
+    let mut rig = Rig::sized(session, PACE, egui::vec2(1280.0, 720.0), 1.0, |app| app);
+    rig.click("playlist.arrangement");
+    assert!(!rig.app().out_of_sight("playlist.arrangement.layer"));
+    assert!(rig.app().out_of_sight("playlist.arrangement.63"));
+    rig.click("playlist.arrangement.layer");
+    assert!(rig.app().out_of_sight("playlist.arrangement.layer63"));
+    let first = rig.rect("playlist.arrangement.layer1");
+    rig.click_at(pos2(first.right() - 3.0, first.top() + 280.0), json!({}));
+    assert!(rig.rect("playlist.arrangement.layer1").top() < first.top());
+    rig.click("playlist.arrangement.layer63");
+    let project = &rig.app().session.project;
+    assert_eq!(project.arrangement, 0);
+    assert_eq!(project.clips.len(), 1);
+    assert_eq!(project.clips[0].start, 384);
 }
 
 #[test]
@@ -1228,6 +1466,120 @@ fn the_window_systems_copy_and_paste_copy_and_paste_notes() {
     native(&mut rig, vec![Event::Cut, released(Key::X, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
     assert_eq!(count(&rig), 2, "the pasted notes, selected, were cut");
     assert_eq!(rig.h.ctx.input(|i| i.modifiers), Modifiers::NONE);
+}
+
+/// A paste into the piano roll lands at the bar at the left edge of its grid: scrolled to bar 3,
+/// on its first tick or partway in, notes copied from 0 and 48 come back selected at 768 and 816.
+/// With the grid minimised or under a maximised playlist they keep their places; a save keeps
+/// them all.
+#[test]
+fn a_paste_lands_at_the_first_visible_bar() {
+    use egui::{Event, Key, Modifiers};
+    let mut session = bare();
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view };
+    session.view.layout = loopcraft_engine::views::Layout::Windows;
+    session.view.floating.playlist = false;
+    session.execute("note.add", &json!({"start": 0, "len": 24, "key": 60})).unwrap();
+    session.execute("note.add", &json!({"start": 48, "len": 24, "key": 64})).unwrap();
+    let mut rig = Rig::windows(session, PACE, |app| app);
+    let cmd = Modifiers::COMMAND;
+    native(&mut rig, vec![Event::ModifiersChanged(cmd), Event::Copy, released(Key::C, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
+    let selected = |rig: &Rig| {
+        let project = &rig.app().session.project;
+        let notes = &project.patterns[0].notes[&project.channels[0].id];
+        rig.app().piano.selected.iter().map(|&i| notes[i].start).collect::<Vec<u32>>()
+    };
+    for scroll in [768.0, 800.0] {
+        rig.h.state_mut().piano.scroll = scroll;
+        native(&mut rig, vec![Event::Paste(crate::CLIPBOARD_TEXT.into()), released(Key::V, cmd)]);
+        assert_eq!(selected(&rig), [768, 816], "scrolled to {scroll}: the copies are selected at bar 3");
+    }
+
+    // Out of sight, the grid shows no bar: Edit > Paste puts the notes back where they were
+    // copied from. In sight again, it places them at the bar at its left edge.
+    let paste = |rig: &mut Rig| {
+        rig.h.state_mut().invoke("edit.paste");
+        rig.frames(3);
+        selected(rig)
+    };
+    rig.click("panel.pianoRoll.minimize");
+    assert!(rig.app().session.view.frames.piano_roll.minimised);
+    assert_eq!(paste(&mut rig), [0, 48], "a minimised grid places nothing");
+    rig.h.state_mut().show_window(crate::Panel::PianoRoll);
+    rig.frames(3);
+    assert!(!rig.app().session.view.frames.piano_roll.minimised);
+    assert_eq!(paste(&mut rig), [768, 816], "the restored grid places the paste again");
+    // Leave part of the floating grid below the viewport, where no window can cover it.
+    let view = &mut rig.h.state_mut().session.view;
+    view.floating.piano_roll = true;
+    view.frames.piano_roll.rect = Some([20.0, 585.0, 900.0, 520.0]);
+    rig.frames(3);
+    let grid = rig.rect("piano.grid");
+    let bottom = rig.h.ctx.content_rect().bottom();
+    assert!(grid.top() < bottom && bottom < grid.bottom());
+    rig.h.state_mut().show_window(crate::Panel::Playlist);
+    rig.frames(3);
+    assert_eq!(paste(&mut rig), [0, 48], "a grid under the maximised playlist places nothing");
+    rig.h.state_mut().show_window(crate::Panel::PianoRoll);
+    rig.frames(3);
+    assert_eq!(paste(&mut rig), [768, 816], "the grid brought to the front places the paste again");
+    // Float the playlist over the left of the grid, covering bar 3 but only part of bar 4.
+    let view = &mut rig.h.state_mut().session.view;
+    view.floating.playlist = true;
+    view.frames.playlist.rect = Some([0.0, 0.0, 580.0, 900.0]);
+    rig.h.state_mut().show_window(crate::Panel::Playlist);
+    rig.frames(3);
+    assert_eq!(paste(&mut rig), [1152, 1200], "a partially exposed bar is the first visible bar");
+
+    let menu_paste = |rig: &mut Rig| {
+        rig.click("menu.edit");
+        rig.click("menu.edit.paste");
+        selected(rig)
+    };
+    let bar4_offset = (1152.0 - rig.app().piano.scroll) * rig.app().piano.px_per_tick;
+    let bar4 = grid.left() + bar4_offset;
+    let width = bar4 - rig.rect("panel.playlist.titlebar").left() - 2.0;
+    rig.h.state_mut().session.view.frames.playlist.rect = Some([0.0, 0.0, width, 900.0]);
+    rig.frames(3);
+    let area = rig.h.ctx.memory(|m| m.area_rect(crate::Panel::Playlist.layer().id)).unwrap();
+    assert!(rig.rect("panel.playlist.titlebar").right() < bar4 && bar4 < area.right());
+    assert_eq!(menu_paste(&mut rig), [768, 816], "the resize margin leaves the end of bar 3 visible");
+
+    // Place the short grid inside the editor's vertical span, with bar 4 crossing its right edge.
+    let target = crate::PluginTarget::Channel(rig.app().session.project.channels[0].id);
+    rig.h.state_mut().session.view.playlist = false;
+    rig.h.state_mut().open_plugin(target);
+    rig.frames(3);
+    let editor = rig.h.ctx.memory(|m| m.area_rect(crate::plugin::window_id(target))).unwrap();
+    rig.h.state_mut().piano.px_per_tick = 0.5;
+    let bar4_offset = (1152.0 - rig.app().piano.scroll) * rig.app().piano.px_per_tick;
+    let x = 20.0 + editor.right() - bar4_offset - 10.0 - grid.left();
+    let y = 585.0 + editor.top() + 10.0 - grid.top();
+    rig.h.state_mut().session.view.frames.piano_roll.rect = Some([x, y, 900.0, 220.0]);
+    rig.frames(3);
+    let grid = rig.rect("piano.grid");
+    assert!(editor.contains(grid.left_top()) && editor.contains(grid.left_bottom()));
+    assert!(grid.left() + bar4_offset < editor.right() && editor.right() < grid.right());
+    assert_eq!(menu_paste(&mut rig), [1152, 1200], "the plugin editor covers bar 3");
+
+    // When only the title bar fits on screen, raising the piano roll exposes no grid.
+    rig.h.state_mut().session.view.frames.piano_roll.rect = Some([20.0, 900.0, 900.0, 520.0]);
+    rig.h.state_mut().show_window(crate::Panel::PianoRoll);
+    rig.frames(3);
+    assert_eq!(paste(&mut rig), [0, 48], "an entirely clipped grid places nothing");
+    let (first, second) = ((0, 60, 24), (48, 64, 24));
+    let (bar3_first, bar3_second) = ((768, 60, 24), (816, 64, 24));
+    let placed = [vec![first; 4], vec![second; 4], vec![bar3_first; 5], vec![bar3_second; 5], vec![(1152, 60, 24); 2], vec![(1200, 64, 24); 2]].concat();
+    assert_eq!(notes(&rig), placed);
+
+    let dir = sandbox("paste-bar");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("song.loopproj").to_string_lossy().into_owned();
+    rig.run("file.save", json!({"path": path}));
+    rig.run("file.new", json!({}));
+    assert!(notes(&rig).is_empty());
+    rig.run("file.open", json!({"path": path}));
+    assert_eq!(notes(&rig), placed, "the originals and the copy were saved");
 }
 
 /// With an image and no text on the system clipboard (another app copied one), Ctrl+V (Cmd)

@@ -196,7 +196,7 @@ audio as the chain has left it.
 | `audio.marker` | `at?` (the cursor) adds one, `remove` (index), `clear` |
 | `audio.markersToPads` | A new Drum Pads channel, a pad for each stretch between the markers (16 at most), on the sample with the edits applied |
 | `audio.markersToSlicer` | A new Slicer channel in Markers mode on a new file of the sample as heard (edits and envelope; they stay in the editor) holding the markers as cue points (67 inside the sample at most: a slice per key); answers `channel`, `slices` and `path` |
-| `audio.toPlaylist` | `from?`, `to?` (the selection, else the whole sample), `tick?` (the song position), `track?` (the first with no clips): the audio as heard (edits and envelope; they stay in the editor) written as `<name> clip <n>.wav` and placed as `record.import` places a take, a new sampler channel and an audio clip as long as the audio, one undo step; answers what `record.import` does, with `from`, `to` and `frames` |
+| `audio.toPlaylist` | `from?`, `to?` (the selection, else the whole sample), `tick?` (the song position), `track?` (the first unlocked track that plays (neither it nor its track group muted; a soloed track plays even when its group is muted) with no clips, else the first unlocked one that plays, else the first unlocked one with no clips, else the first unlocked one): the audio as heard (edits and envelope; they stay in the editor) written as `<name> clip <n>.wav` and placed as `record.import` places a take, a new sampler channel and an audio clip as long as the audio, one undo step; answers what `record.import` does, with `from`, `to` and `frames` |
 | `audio.measure` | `from?`, `to?`: `peak` and `rms` (dBFS), `lufs` (integrated, BS.1770; `null` for silence) |
 | `audio.tempo` | `from?`, `to?`, `set?` (the sampler's stretch tempo). Answers `bpm`; an error with no steady beat |
 | `audio.batch` | `folder`, `out?` (`"<folder> processed"`; never the folder itself), `ops?` (`["mono", {"op": "normalize", "db": -1}, …]`; the dialog's when omitted: `view.audio_editor.batch`), `background?`. Every audio file of the folder (not its subfolders) is read, edited and written as a WAV under a free name; answers `files`, `skipped` (with why) and `count`. Cancelled, it takes back what it wrote |
@@ -299,7 +299,7 @@ skipped. On top of that, and nothing more:
 | `${name}`, `${name/json/pointer}` | Its JSON in the line, or within a JSON string its text; a [JSON pointer](https://www.rfc-editor.org/rfc/rfc6901) reaches into it (`${result/clip}`). References nest: `${steps/${i}}` |
 | `repeat N {` … `}` | N turns (a whole number, or a list: a turn per item); `${i}` counts from 0 |
 | `stop if $name/pointer == <json>` | Ends the script when they are equal (numbers by value; a pointer to nothing is `null`) |
-| `# undo: each` | Each command its own undo step, instead of one for the whole script (as when the script opens a project or saves it under another name) |
+| `# undo: each` | Keeps each edit as its own undo step. The same applies when the script opens a project, saves it under another name, or moves through history with `edit.undo`, `edit.redo` or `edit.step` |
 
 The script is read whole first, so an unknown command id or a broken repeat runs nothing. A
 command that fails stops it, and the project and its undo history go back to what they were. Errors
@@ -384,8 +384,9 @@ without `--bridge`) has no window and is not affected.
   (`floating`), the snap setting (`snap`), and the piano roll's tool, highlighted scale, root and
   ghost switch (`piano`). `piano.snap` and `arrange.snap` are each editor's own snap, `null` while
   it follows the toolbar's; their boxes are `piano.snap` and `playlist.snap` (items `<id>.0`, Main,
-  to `<id>.5`, none, then `<id>.6`, Half beat). Execute the command with the same id and a `snap` parameter of `auto`
-  (Line), `step`, `halfbeat`, `beat`, `bar`, `none` or `null` (Main).
+  to `<id>.5`, none, then `<id>.6`, Half beat, `<id>.7`, 1/6 beat, and `<id>.8`, 1/3 beat). Execute
+  the command with the same id and a `snap` parameter of `auto` (Line), `sixthbeat`, `step`,
+  `thirdbeat`, `halfbeat`, `beat`, `bar`, `none` or `null` (Main).
 - `engine.inspect` → `monitor` has what the top bar's load well shows: `load` and `peak` (the
   audio thread's share of its time, 1 = all of it), `memory_mb` (the app's resident memory where
   the platform lets the standard library read it, Linux and Android; `null` elsewhere),
