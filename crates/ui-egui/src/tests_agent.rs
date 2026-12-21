@@ -34,6 +34,31 @@ fn notes(rig: &Rig) -> Vec<(u32, u8, u32)> {
 }
 
 #[test]
+fn triplet_guides_match_the_snap_divisions_at_default_zoom() {
+    let mut rig = rig(bare());
+    for editor in ["playlist", "piano"] {
+        if editor == "piano" {
+            rig.key("F7");
+        }
+        for (snap, division) in [("thirdbeat", 32), ("sixthbeat", 16)] {
+            rig.run(&format!("{editor}.snap"), json!({"snap": snap}));
+            let grid = rig.rect(&format!("{editor}.grid"));
+            let ppt = if editor == "playlist" { rig.app().playlist.px_per_tick } else { rig.app().piano.px_per_tick };
+            for tick in (0..96).step_by(division) {
+                let x = grid.left() + tick as f32 * ppt;
+                assert!(
+                    rig.h.output().shapes.iter().any(|shape| matches!(&shape.shape,
+                        egui::Shape::LineSegment { points: [top, bottom], .. }
+                        if (top.x - x).abs() < 0.01 && top.x == bottom.x && top.y == grid.top() && bottom.y == grid.bottom()
+                    )),
+                    "{editor} is missing the {snap} guide at tick {tick}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_double_click_does_what_the_hints_promise() {
     let mut session = bare();
     session.execute("mixer.set", &json!({"insert": 1, "volume": 0.3})).unwrap();
@@ -53,9 +78,13 @@ fn a_double_click_does_what_the_hints_promise() {
     rig.key("Enter");
     assert_eq!((rig.app().session.project.mixer[1].name.as_str(), rig.has("prompt.text")), ("Drums", false));
 
-    // So do a playlist track's name and a time marker; Escape leaves them as they were.
+    // So do a playlist track's name and a time marker's menu; Escape leaves them as they were.
     for (id, title) in [("playlist.track1.name", "Rename track"), ("playlist.marker0", "Rename marker")] {
-        rig.double_click(id);
+        if id == "playlist.marker0" {
+            rig.pick(rig.rect(id).center(), "playlist.marker.menu", "rename");
+        } else {
+            rig.double_click(id);
+        }
         assert_eq!(rig.app().prompt.as_ref().map(|prompt| prompt.title.as_str()), Some(title), "{id}");
         rig.text("Other");
         rig.key("Escape");
@@ -293,13 +322,13 @@ fn inspect_shows_the_snap_the_floating_windows_and_the_piano_rolls_switches() {
         rig.click(id);
     }
     let after = view(&mut rig);
-    assert_eq!((&after["snap"], &after["floating"]["mixer"], &after["floating"]["playlist"]), (&json!("step"), &json!(true), &json!(false)));
+    assert_eq!((&after["snap"], &after["floating"]["mixer"], &after["floating"]["playlist"]), (&json!("sixthbeat"), &json!(true), &json!(false)));
     let (piano, scale) = (&after["piano"], loopcraft_engine::pianoroll::SCALES[0].0);
     assert_eq!((&piano["tool"], &piano["scale"], &piano["root"], &piano["ghosts"]), (&json!("select"), &json!(scale), &json!(1), &json!(false)));
     // Dock all windows puts the mixer back; what the editors are set to stays.
     rig.run("view.arrange", json!({}));
     let docked = view(&mut rig);
-    assert_eq!((&docked["floating"]["mixer"], &docked["snap"], &docked["piano"]["tool"]), (&json!(false), &json!("step"), &json!("select")));
+    assert_eq!((&docked["floating"]["mixer"], &docked["snap"], &docked["piano"]["tool"]), (&json!(false), &json!("sixthbeat"), &json!("select")));
 
     // The playlist's tool is view state as well, and a new project leaves it in hand.
     assert_eq!(docked["arrange"]["tool"], "draw");
@@ -518,7 +547,7 @@ fn a_count_in_comes_before_the_take_and_loop_record_replaces_lap_by_lap() {
 fn step_entry_writes_typed_notes_at_the_cursor_while_the_song_stands() {
     let mut rig = rig(bare());
     rig.run("options.stepEdit", json!({"on": true}));
-    for _ in 0..4 {
+    for _ in 0..5 {
         rig.click("snap");
     }
     assert_eq!(rig.app().session.view.snap, loopcraft_engine::views::Snap::Beat);

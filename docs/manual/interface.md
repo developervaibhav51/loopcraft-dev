@@ -42,7 +42,7 @@ Bottom row:
   with it; double-click it to go back to 0. Audio clips keep the pitch they were recorded at.
 - **Song position slider**: drag or click to move the playhead along the song (or the pattern).
 - **Typing keyboard to piano** and **Step edit**.
-- **Snap**: what edits align to. Click for the next of Line, 1/6 beat, Step, 1/3 beat, Beat, Bar and none. The two triplet grids divide each beat in six or in three (16 and 32 ticks in 4/4), and the piano roll and the playlist draw their lines while one is chosen.
+- **Snap**: what edits align to. Click for the next of Line, 1/6 beat, Step, 1/3 beat, Half beat, Beat, Bar and none. The two triplet grids divide each beat in six or in three (16 and 32 ticks in 4/4), and the piano roll and the playlist draw their lines while one is chosen.
 - **Pattern selector**: the arrows step through the patterns, the name opens the list, **+** makes
   a new pattern. <kbd>F4</kbd> (or **Find next empty** at the top of the list) selects the next
   empty pattern after the selected one, or makes one, and asks for its name; <kbd>Ctrl</kbd>+<kbd>F4</kbd>

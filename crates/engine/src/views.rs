@@ -96,6 +96,7 @@ pub enum Snap {
     Step,
     /// Third-beat triplets: three to the beat.
     ThirdBeat,
+    HalfBeat,
     Beat,
     Bar,
     None,
@@ -103,7 +104,7 @@ pub enum Snap {
 
 impl Snap {
     /// Every setting, finest grid first after Line.
-    pub const ALL: [Snap; 7] = [Snap::Auto, Snap::SixthBeat, Snap::Step, Snap::ThirdBeat, Snap::Beat, Snap::Bar, Snap::None];
+    pub const ALL: [Snap; 8] = [Snap::Auto, Snap::SixthBeat, Snap::Step, Snap::ThirdBeat, Snap::HalfBeat, Snap::Beat, Snap::Bar, Snap::None];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -111,6 +112,7 @@ impl Snap {
             Snap::SixthBeat => "1/6 beat",
             Snap::Step => "Step",
             Snap::ThirdBeat => "1/3 beat",
+            Snap::HalfBeat => "Half beat",
             Snap::Beat => "Beat",
             Snap::Bar => "Bar",
             Snap::None => "(none)",
@@ -125,6 +127,7 @@ impl Snap {
             Snap::SixthBeat => (beat / 6).max(1),
             Snap::Step => loopcraft_project::STEP,
             Snap::ThirdBeat => (beat / 3).max(1),
+            Snap::HalfBeat => (beat / 2).max(1),
             Snap::Beat => beat,
             Snap::Bar => bar.max(1),
             Snap::None => 1,
@@ -410,7 +413,7 @@ mod tests {
     fn triplet_snaps_divide_the_beat_in_threes_and_cycle_in_order() {
         // 4/4 at 96 PPQ: a beat of 96, a bar of 384.
         let cells: Vec<u32> = Snap::ALL.iter().map(|s| s.cell(7, 96, 384)).collect();
-        assert_eq!(cells, [7, 16, 24, 32, 96, 384, 1]);
+        assert_eq!(cells, [7, 16, 24, 32, 48, 96, 384, 1]);
         // A sixth of a 6/8 beat (an eighth of 48 ticks), and never a grid of nothing.
         assert_eq!((Snap::SixthBeat.cell(24, 48, 288), Snap::ThirdBeat.cell(24, 1, 1)), (8, 1));
         assert_eq!(Snap::ALL.into_iter().filter(|s| s.triplet()).collect::<Vec<_>>(), [Snap::SixthBeat, Snap::ThirdBeat]);
