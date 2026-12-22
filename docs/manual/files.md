@@ -197,9 +197,9 @@ background after the dialog closes, so you can go on working and playing (see [R
 A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.ogg`, `.mid`).
 
 **File ▸ Export ▸ Last exported format…** asks for a new file or folder and repeats the last
-audio or MIDI export you started from the dialog in this session. It uses the current project
-with the same settings. Opening the dialog again selects the file type and split for the menu
-item you chose and keeps the other settings. Cancelling leaves the last export unchanged.
+audio or MIDI export started from the dialog or through `file.export` in this session. The repeat
+runs in the background using the current project and the remembered settings. Reopening an audio
+format keeps the previous split. **All channels as WAV files…** selects Channels. Cancelling leaves the last export unchanged.
 
 ![The export dialog set to a 24 bit WAV of the full song](images/export-dialog.png)
 
@@ -299,7 +299,15 @@ Two more ways to make audio from the project:
 - **Patterns ▸ Render and replace** (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd>) also swaps the
   pattern's clips in the playlist for the audio.
 
-Both render in the background too: the clip arrives, as one undo step, when the render is done.
+**Render as audio clip** and **Render and replace** ask first: turn **Master effects** off to leave
+the master track's effects out of the audio, which plays through them again in the playlist (the
+mixer tracks' effects stay in). **Quick render** goes ahead with the last choice. Both render in the
+background too: the clip arrives, as one undo step, when the render is done. A pattern that is
+edited before then keeps its clips, and the audio is kept in the recordings folder.
+
+The dialog targets the pattern selected when it opens, even if you move it or select another.
+Opening a project closes the dialog. Automation can set the same switch with
+`pattern.setRenderMasterFx` and a boolean `master_fx` before calling `pattern.quickRender`.
 
 **Tools ▸ Purge unused audio clips** removes sampler channels that were made for audio clips and no
 longer have any.

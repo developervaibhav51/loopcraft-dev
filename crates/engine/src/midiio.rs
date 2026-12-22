@@ -1769,7 +1769,9 @@ pub(crate) fn follow_channel(s: &mut Session) {
 /// Opens the import dialog on a file and the options given (over the ones it was open on), or
 /// with `choose` imports at once a file that leaves nothing to choose: one part.
 fn dialog(s: &mut Session, p: &Value) -> Result<Value> {
+    let choose = flag(p, "choose")?;
     if flag(p, "open")? == Some(false) {
+        flag(p, "tempo")?;
         s.view.midi_import = None;
         return Ok(json!({"open": false}));
     }
@@ -1788,7 +1790,7 @@ fn dialog(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Into a pattern, a part of several MIDI channels leaves the channels to choose.
     let channels: BTreeSet<usize> = listed.iter().flat_map(|part| part.sources.iter()).filter(|(_, notes)| **notes > 0).map(|((_, ch), _)| *ch).collect();
-    if flag(p, "choose")? == Some(true) && listed.len() == 1 && (o.mode != Mode::IntoPattern || channels.len() == 1) {
+    if choose == Some(true) && listed.len() == 1 && (o.mode != Mode::IntoPattern || channels.len() == 1) {
         return import(s, &path, &o);
     }
     let parts: Vec<String> = listed.iter().map(Part::name).collect();
@@ -2104,9 +2106,40 @@ pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
         Some("single") => true,
         Some(split) => return Err(Error::BadParam(format!("'split' is byChannel or single, not '{split}'"))),
     };
+    write_midi(project, s.pattern, path, song, only, single, flag(p, "expand")?.unwrap_or(false))
+}
+
+struct MidiExport {
+    project: Arc<Project>,
+    pattern: usize,
+    path: String,
+    song: bool,
+    options: crate::package::RenderOptions,
+}
+
+impl crate::jobs::Job for MidiExport {
+    fn step(&mut self, _: usize) -> Result<Option<crate::jobs::Output>> {
+        let value = write_midi(&self.project, self.pattern, &self.path, self.song, None, self.options.one_track, self.options.expand)?;
+        Ok(Some(crate::jobs::Output { value, audio: None }))
+    }
+
+    fn progress(&self) -> crate::jobs::Progress {
+        crate::jobs::Progress { total: 1, stage: crate::jobs::Stage::Encoding(crate::package::Format::Midi), ..Default::default() }
+    }
+}
+
+pub(crate) fn repeat_export(s: &mut Session, path: &str, options: crate::package::RenderOptions) -> Result<Value> {
+    let label = format!("Export {}", Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path));
+    let made = crate::jobs::run(s, &json!({"background": true}), label, None, |s| {
+        let song = matches!(options.mode, crate::package::Range::Song) || (options.mode == crate::package::Range::Auto && !s.project.clips.is_empty());
+        Ok(MidiExport { project: s.project.clone(), pattern: s.pattern, path: path.into(), song, options })
+    })?;
+    Ok(made.value)
+}
+
+fn write_midi(project: &Project, pattern: usize, path: &str, song: bool, only: Option<usize>, single: bool, expand: bool) -> Result<Value> {
     let mut r = Report::default();
-    let expand = flag(p, "expand")?.unwrap_or(false);
-    let mut smf = file_of(project, s.pattern, song, only, single, expand, &mut r)?;
+    let mut smf = file_of(project, pattern, song, only, single, expand, &mut r)?;
     let mut used = BTreeSet::new();
     if smf.tracks.iter().filter_map(|t| t.notes.first()).any(|n| n.channel != midi::DRUMS && !used.insert(n.channel)) {
         r.warn("some exported instruments share a melodic MIDI channel".into());

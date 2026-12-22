@@ -29,19 +29,20 @@ pub fn open(app: &mut LoopcraftApp, id: &str) -> bool {
             }
             return true;
         }
-        "file.export" => (Format::Wav, Split::Single),
-        "file.exportFlac" => (Format::Flac, Split::Single),
-        "file.exportMp3" => (Format::Mp3, Split::Single),
-        "file.exportOgg" => (Format::Ogg, Split::Single),
-        "file.exportMidi" => (Format::Midi, Split::Single),
-        "file.exportStems" => (Format::Wav, Split::Channels),
+        "file.export" => (Format::Wav, None),
+        "file.exportFlac" => (Format::Flac, None),
+        "file.exportMp3" => (Format::Mp3, None),
+        "file.exportOgg" => (Format::Ogg, None),
+        "file.exportMidi" => (Format::Midi, Some(Split::Single)),
+        "file.exportStems" => (Format::Wav, Some(Split::Channels)),
         _ => return false,
     };
     let session = &mut app.session;
     // Dither is the right default for a person; commands keep it off so their output never changes.
     let mode = if session.project.clips.is_empty() { Range::Pattern } else { Range::Song };
     let options = session.view.export.or(session.view.last_export).unwrap_or(RenderOptions { mode, dither: true, ..RenderOptions::default() });
-    session.view.export = Some(RenderOptions { format, split, ..options });
+    let mode = if options.mode == Range::Auto { mode } else { options.mode };
+    session.view.export = Some(RenderOptions { format, mode, split: split.unwrap_or(options.split), ..options });
     true
 }
 
@@ -62,11 +63,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
 /// dialog open.
 fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
     let Some(path) = pick_path(app, options.format, options.split) else { return false };
-    if app.exec("file.export", options.dialog_params(&path)).is_none() {
-        return false;
-    }
-    app.session.view.last_export = Some(*options);
-    true
+    app.exec("file.export", options.dialog_params(&path)).is_some()
 }
 
 fn pick_path(app: &mut LoopcraftApp, format: Format, split: Split) -> Option<String> {
@@ -438,11 +435,19 @@ mod tests {
             app.session.poll_jobs();
         }
         assert!(dir.join("stems").join("01 Kick.wav").is_file());
+        let tracks = RenderOptions { split: Split::Tracks, ..options };
+        *answer.borrow_mut() = Some(dir.join("tracks").to_str().unwrap().to_string());
+        assert!(exported(&mut app, &tracks));
+        app.session.view.export = None;
+        app.invoke("file.export");
+        assert_eq!(app.session.view.export, Some(tracks));
+        app.invoke("file.exportStems");
+        assert_eq!(app.session.view.export.unwrap().split, Split::Channels);
         *answer.borrow_mut() = None;
         asked.borrow_mut().clear();
         app.invoke("file.exportLast");
         assert_eq!(*asked.borrow(), [FileDialog::ExportFolder]);
-        assert!(!app.session.jobs.busy() && app.session.view.last_export == Some(options));
+        assert!(!app.session.jobs.busy() && app.session.view.last_export == Some(tracks));
         // Each format asks for its own kind of file. An MP3 file's size is its bitrate's.
         let mp3 = RenderOptions { format: Format::Mp3, split: Split::Single, sample_rate: 44100, bitrate: 320, ..options };
         assert_eq!(
@@ -450,7 +455,7 @@ mod tests {
             ("Length 0:01.8, 0.1 MB".into(), "Length 0:01.8, 0.0 MB".into())
         );
         app.invoke("file.exportMp3");
-        assert_eq!(app.session.view.export.map(|o| (o.format, o.split, o.bitrate)), Some((Format::Mp3, Split::Single, 192)));
+        assert_eq!(app.session.view.export.map(|o| (o.format, o.split, o.bitrate)), Some((Format::Mp3, Split::Channels, 192)));
         for (format, dialog, name) in [
             (Format::Wav, FileDialog::ExportWav, "a.wav"),
             (Format::Flac, FileDialog::ExportFlac, "a.flac"),
@@ -465,6 +470,10 @@ mod tests {
         *answer.borrow_mut() = Some(dir.join("repeat.mid").to_str().unwrap().to_string());
         app.invoke("file.exportLast");
         assert_eq!(asked.borrow().last(), Some(&FileDialog::ExportMidi));
+        assert!(app.session.jobs.busy() && !dir.join("repeat.mid").exists());
+        while app.session.jobs.busy() {
+            app.session.poll_jobs();
+        }
         assert_eq!(std::fs::read(dir.join("repeat.mid")).unwrap(), std::fs::read(dir.join("a.mid")).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
