@@ -149,9 +149,8 @@ enum Drag {
     Select {
         origin: Pos2,
     },
-    /// A run of notes from the tick `origin`, laid so far over the steps `lo..=hi` from it.
+    /// A run of notes laid so far from the tick `lo` to the tick `hi` (the first and last starts).
     Paint {
-        origin: u32,
         lo: i64,
         hi: i64,
     },
@@ -1899,7 +1898,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 };
                 if resp.drag_started() {
                     app.piano.drag = if painting {
-                        Some(Drag::Paint { origin: start, lo: 0, hi: 0 })
+                        Some(Drag::Paint { lo: i64::from(start), hi: i64::from(start) })
                     } else {
                         added.map(|index| Drag::Move { index, grab: tick_of(origin.x) - start as f32 })
                     };
@@ -1949,32 +1948,32 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     .map(|(i, _)| i)
                     .collect();
             }
-            Drag::Paint { origin, mut lo, mut hi } => {
+            Drag::Paint { mut lo, mut hi } => {
                 // One note per note length (or grid step, when that is longer), at the pointer's pitch.
                 let (len, pitch) = (app.piano.note_len, in_key(key_of(pos.y)));
-                // Round the stride up to whole triplet cells. Alt uses a one-tick cell.
-                let step = if mode.triplet() { i64::from(len.max(1).div_ceil(snap_to)) * i64::from(snap_to) } else { i64::from(len.max(snap_to).max(1)) };
-                let reached = ((tick_of(pos.x) - origin as f32) / step as f32).floor() as i64;
+                // Each note goes a gap out from the run's ends, on a triplet grid to the first line clear
+                // of the end note. Alt's one-tick cell lays them end to end. The ends are ticks, so
+                // pressing or letting go of Alt mid-stroke never overlaps notes already laid.
+                let (gap, cell) = if mode.triplet() { (i64::from(len.max(1)), i64::from(snap_to.max(1))) } else { (i64::from(len.max(snap_to).max(1)), 1) };
+                let at = tick_of(pos.x).floor() as i64;
                 held_note = Some(((channel, pitch), None));
                 for _ in 0..PAINT_BURST {
-                    let at = if reached > hi {
-                        hi += 1;
-                        hi
-                    } else if reached < lo {
-                        lo -= 1;
-                        lo
+                    let (next, prev) = ((hi + gap + cell - 1) / cell * cell, (lo - gap).div_euclid(cell) * cell);
+                    let start = if at >= next {
+                        hi = next;
+                        next
+                    } else if at < lo && prev >= 0 {
+                        lo = prev;
+                        prev
                     } else {
                         break;
                     };
-                    let start = i64::from(origin).saturating_add(at.saturating_mul(step));
-                    if start >= 0 {
-                        app.exec(
-                            "note.add",
-                            json!({"channel": channel, "start": start, "key": pitch, "len": len, "slide": set.slide, "porta": set.porta, "drag": key}),
-                        );
-                    }
+                    app.exec(
+                        "note.add",
+                        json!({"channel": channel, "start": start, "key": pitch, "len": len, "slide": set.slide, "porta": set.porta, "drag": key}),
+                    );
                 }
-                app.piano.drag = Some(Drag::Paint { origin, lo, hi });
+                app.piano.drag = Some(Drag::Paint { lo, hi });
             }
             Drag::Slice { origin, .. } => {
                 let x = x_of(sliced(origin, pos, notes).0 as f32);
@@ -2888,6 +2887,34 @@ mod tests {
             h.state_mut().exec("edit.undo", json!({}));
             assert!(notes(&h).is_empty());
         }
+    }
+
+    #[test]
+    fn alt_pressed_and_let_go_mid_paint_goes_on_from_the_notes_laid() {
+        let mut h = harness();
+        let len = h.state().piano.note_len;
+        h.state_mut().session.view.piano.snap = Some(Snap::ThirdBeat);
+        h.state_mut().session.view.piano.tool = Tool::Paint;
+        h.run_steps(2);
+        h.state_mut().piano.note_len = len;
+        let path = [cell(&h, 0.0, 60), cell(&h, 145.0, 60)];
+        hold_through(&mut h, &path, Modifiers::NONE);
+        // With Alt, 48-tick notes end to end from the last; nothing before 176, which would overlap it.
+        h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+        for tick in [150.0, 230.0] {
+            h.event(egui::Event::PointerMoved(cell(&h, tick, 60)));
+            h.run_steps(2);
+        }
+        // Without it, on to the first 1/3-beat line clear of the last note.
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        let end = cell(&h, 330.0, 60);
+        h.event(egui::Event::PointerMoved(end));
+        h.run_steps(2);
+        release(&mut h, end, Modifiers::NONE);
+        let starts = [0, 64, 128, 176, 224, 288];
+        assert_eq!(notes(&h), starts.map(|start| (start, 48, 60)));
+        h.state_mut().exec("edit.undo", json!({}));
+        assert!(notes(&h).is_empty(), "one undo takes the whole stroke: {:?}", notes(&h));
     }
 
     #[test]
