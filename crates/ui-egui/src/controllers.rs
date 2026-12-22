@@ -449,7 +449,7 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         let dragging = ui.ctx().is_being_dragged(widget);
         if let Some(level) = change.filter(|_| !dragging || app.controllers.smoothing_drag == instance) {
-            let key = app.drag_key(&id);
+            let key = dragging.then(|| app.drag_key(&id));
             app.exec("controller.smoothing", json!({"link": n, "ms": (level * level * MAX_SMOOTHING as f32).round(), "drag": key}));
             if dragging {
                 // Turning smoothing off invalidates the link's pending glide even during this drag.
@@ -1031,6 +1031,24 @@ midi.programChange {"program":21}"#;
         clocked(&mut app, SyncMessage::Stop, 1_000_000);
         clocked(&mut app, SyncMessage::Position(16), 1_000_000);
         assert_eq!(app.session.with_renderer(|r| (r.playing, r.pos_ticks())), (false, 384.0));
+    }
+
+    #[test]
+    fn undoing_a_smoothing_reset_restores_the_dragged_time() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 0.016);
+        rig.run("view.remoteControl", json!({}));
+        rig.run("controller.link", json!({"target": Target::Tempo, "cc": 7}));
+        let id = "remote.0.smoothing";
+        let knob = rig.rect(id).center();
+        rig.drag(knob, knob - vec2(0.0, 40.0));
+        let time = rig.app().session.project.controllers[0].smoothing;
+        assert!(time > 0);
+        rig.double_click(id);
+        assert_eq!(rig.app().session.project.controllers[0].smoothing, 0);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.controllers[0].smoothing, time);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.controllers[0].smoothing, 0);
     }
 
     #[test]
