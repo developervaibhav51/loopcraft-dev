@@ -64,6 +64,22 @@ pub fn names() -> Vec<String> {
     ["basic", "empty"].into_iter().chain(TEMPLATES.iter().map(|t| t.title)).map(str::to_string).chain(crate::bounce::templates()).collect()
 }
 
+/// How the `default_template` preference names one of the user's templates, so that one named as a
+/// built-in template stays apart from it.
+pub const YOURS: &str = "yours:";
+
+/// The `default_template` preference as it is kept: empty is `basic`, a starter goes by its title,
+/// and any other bare name is one of the user's (`yours:` and the name).
+pub(crate) fn default_name(name: &str) -> String {
+    match (name, find(name)) {
+        ("" | "basic", _) => "basic".into(),
+        ("empty", _) => name.into(),
+        (_, Some(starter)) => starter.title.into(),
+        _ if name.starts_with(YOURS) => name.into(),
+        _ => format!("{YOURS}{name}"),
+    }
+}
+
 /// Starts a project from a built-in template.
 pub(crate) fn start(s: &mut Session, template: &Template) {
     s.replace_project((template.build)(), None);
@@ -292,26 +308,37 @@ mod tests {
         s.execute("file.new", &json!({})).unwrap();
         assert!(*s.project == recording_session() && s.record_audio);
 
-        // One of the user's opens untitled; the built-in empty project wins over one of theirs named so.
+        // One of the user's opens untitled; a bare name is kept as theirs.
         s.execute("file.new", &json!({})).unwrap();
         s.execute("transport.tempo", &json!({"bpm": 81})).unwrap();
-        s.execute("file.saveAsTemplate", &json!({"name": "Mine"})).unwrap();
-        s.execute("file.saveAsTemplate", &json!({"name": "empty"})).unwrap();
+        for name in ["Mine", "empty", "Mixing"] {
+            s.execute("file.saveAsTemplate", &json!({"name": name})).unwrap();
+        }
         let mine = (*s.project).clone();
-        s.execute("options.set", &json!({"default_template": "Mine"})).unwrap();
+        assert_eq!(s.execute("options.set", &json!({"default_template": "Mine"})).unwrap()["default_template"], "yours:Mine");
         s.path = Some("song.loopproj".into());
         s.execute("file.new", &json!({})).unwrap();
         assert!(*s.project == mine && s.path.is_none() && !s.dirty);
-        s.execute("options.set", &json!({"default_template": "empty"})).unwrap();
-        s.execute("file.new", &json!({})).unwrap();
-        assert!(s.project.channels.is_empty() && s.project.tempo == basic.tempo);
 
-        // Its file gone, New starts the basic project and says so; the choice stays.
-        s.execute("options.set", &json!({"default_template": "Mine"})).unwrap();
-        std::fs::remove_file(crate::autosave::data_dir().unwrap().join("templates").join(format!("Mine.{}", crate::PROJECT_EXTENSION))).unwrap();
-        let out = s.execute("file.new", &json!({})).unwrap();
-        assert!(out["warning"].as_str().unwrap().contains("'Mine' is gone") && *s.project == basic, "{out}");
-        assert_eq!(prefs::stored().default_template, "Mine");
+        // One of theirs named as a built-in one is a choice apart from it.
+        for (built_in, theirs) in [("empty", "yours:empty"), ("Mixing", "yours:Mixing")] {
+            assert_eq!(s.execute("options.set", &json!({"default_template": built_in})).unwrap()["default_template"], built_in);
+            s.execute("file.new", &json!({})).unwrap();
+            assert!(s.project.channels.is_empty() && s.project.tempo == basic.tempo && *s.project != mine, "{built_in}");
+            s.execute("options.set", &json!({"default_template": theirs})).unwrap();
+            s.execute("file.new", &json!({})).unwrap();
+            assert_eq!(*s.project, mine, "{theirs}");
+        }
+
+        // Its file gone, New starts the basic project and says so, never the starter of that name; the choice stays.
+        let file = |name: &str| crate::autosave::data_dir().unwrap().join("templates").join(format!("{name}.{}", crate::PROJECT_EXTENSION));
+        for name in ["Mixing", "empty", "Mine"] {
+            s.execute("options.set", &json!({"default_template": format!("yours:{name}")})).unwrap();
+            std::fs::remove_file(file(name)).unwrap();
+            let out = s.execute("file.new", &json!({})).unwrap();
+            assert!(out["warning"].as_str().unwrap().contains(&format!("'{name}' is gone")) && *s.project == basic, "{out}");
+            assert_eq!(prefs::stored().default_template, format!("yours:{name}"));
+        }
 
         // Back to basic (an empty name is basic too): as before.
         assert_eq!(s.execute("options.set", &json!({"default_template": ""})).unwrap()["default_template"], "basic");

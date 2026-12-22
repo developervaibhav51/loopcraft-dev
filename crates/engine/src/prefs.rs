@@ -33,7 +33,7 @@ pub const COMMANDS: &[Command] = &[
          monitor_track (the mixer track Options > Monitor input plays through; 0 = master), \
          metronome_track (0 = direct output, -1 = master, positive = mixer insert), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5; null = the system's text scale), autosave_secs (5–3600), default_tempo (10–522), \
-         default_template (what File > New starts from: one of file.templates; '' = basic, the four-channel project), \
+         default_template (what File > New starts from: basic or '' = the four-channel project, empty, a starter's title, or yours:<name> (or just the name) for a template of yours), \
          midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_rack_preview (1–16: the MIDI channel whose keys play the channel rack's rows in turn from C4 (48); 0 = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         always_piano_roll (a double-click on a pattern opens the piano roll even when the pattern is only steps), \n         piano_roll_at_click (a double-click on a pattern clip opens the piano roll at the pattern's bar under the pointer, else at its first bar), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
         set,
     ),
@@ -675,9 +675,7 @@ impl Prefs {
                 *name = name.chars().take(MAX_NAME).collect();
             }
         }
-        if self.default_template.is_empty() {
-            self.default_template = defaults.default_template;
-        }
+        self.default_template = crate::templates::default_name(&self.default_template);
         self.midi_inputs = std::mem::take(&mut self.midi_inputs).into_iter().take(MAX_PORTS).map(|name| name.chars().take(MAX_NAME).collect()).collect();
         // Only what differs from linear is kept.
         self.midi_velocity = std::mem::take(&mut self.midi_velocity)

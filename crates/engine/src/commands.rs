@@ -507,21 +507,27 @@ pub(crate) fn insert_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut In
 // ---- file ----
 
 /// Starts from the default template (Settings ▸ General) as File ▸ New from template opens it; one
-/// that is gone leaves a basic project and a warning, and stays chosen.
+/// of the user's that is gone leaves a basic project and a warning, and stays chosen.
 fn file_new(s: &mut Session, _: &Value) -> Result<Value> {
     let name = prefs::stored().default_template;
-    if name == "basic" {
-        s.replace_project(prefs::new_project(), None);
-        return Ok(Value::Null);
-    }
-    // One of the user's is opened by its file's own name, as the template list gives it; `empty` is the built-in one.
-    let own = name != "empty" && crate::bounce::templates().contains(&name);
-    match file_new_from_template(s, &json!({"template": name, "own": own})) {
-        Err(Error::NotFound(_)) => {
-            s.replace_project(prefs::new_project(), None);
-            Ok(json!({"warning": format!("the default template '{name}' is gone or cannot be read: started a basic project instead (Settings > General)")}))
+    let own = match (name.strip_prefix(templates::YOURS), templates::find(&name)) {
+        (Some(own), _) => own,
+        (None, Some(starter)) => {
+            templates::start(s, starter);
+            return Ok(Value::Null);
         }
-        opened => opened,
+        // `basic` or `empty`: the kept preference names nothing else bare (`templates::default_name`).
+        (None, None) => return file_new_from_template(s, &json!({"template": name})),
+    };
+    match crate::bounce::own_template(own) {
+        Some(project) => {
+            s.replace_project(project, None);
+            Ok(Value::Null)
+        }
+        None => {
+            s.replace_project(prefs::new_project(), None);
+            Ok(json!({"warning": format!("the default template '{own}' is gone or cannot be read: started a basic project instead (Settings > General)")}))
+        }
     }
 }
 

@@ -1702,10 +1702,16 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     let display = Rect::from_min_size(display.min, vec2(96.0, display.height()));
     let hint = "Tempo of new projects: drag up or down";
     number(app, ui, "settings.general.tempo", display, "default_tempo", current, (1.0, 10.0, 522.0), |tempo| format!("{tempo:.0} BPM"), hint);
-    let mut templates: Vec<(String, Value)> = templates::names().into_iter().map(|name| (name.clone(), json!(name))).collect();
+    let built_in: Vec<&str> = ["basic", "empty"].into_iter().chain(templates::TEMPLATES.iter().map(|t| t.title)).collect();
+    let mut templates: Vec<(String, Value)> = built_in.iter().map(|name| (name.to_string(), json!(name))).collect();
+    // The user's own are kept apart from a built-in one of the same name, and say so.
+    templates.extend(loopcraft_engine::bounce::templates().into_iter().map(|name| {
+        let value = json!(format!("{}{name}", templates::YOURS));
+        (if built_in.iter().any(|b| b.eq_ignore_ascii_case(&name)) { format!("{name} (yours)") } else { name }, value)
+    }));
     // One of the user's whose file is gone stays chosen, and says so.
     if let Some(gone) = current["default_template"].as_str().filter(|name| !templates.iter().any(|(_, value)| value == *name)) {
-        templates.push((format!("{gone} (gone)"), json!(gone)));
+        templates.push((format!("{} (gone)", gone.strip_prefix(templates::YOURS).unwrap_or(gone)), json!(gone)));
     }
     let hint = "Default template: what File > New starts a project from";
     choice(app, ui, "settings.general.template", rows.next(ui, "Default template"), "default_template", current, &templates, hint);
@@ -1858,6 +1864,18 @@ mod tests {
         rig.click("confirm.dontsave");
         let session = &rig.app().session;
         assert!(session.project.channels.is_empty() && session.project.mixer[1].name == "Drums" && !session.dirty, "{}", rig.app().status);
+
+        // A template of the user's named Mixing is a row of its own, apart from the starter.
+        rig.run("transport.tempo", json!({"bpm": 77}));
+        rig.run("file.saveAsTemplate", json!({"name": "Mixing"}));
+        rig.run("options.general", json!({}));
+        let yours = 2 + templates::TEMPLATES.len() + loopcraft_engine::bounce::templates().iter().position(|name| name == "Mixing").unwrap();
+        rig.click("settings.general.template");
+        rig.click(&format!("settings.general.template.{yours}"));
+        assert_eq!(prefs::stored().default_template, "yours:Mixing");
+        rig.run("file.new", json!({}));
+        assert_eq!(rig.app().session.project.tempo, 77.0);
+        rig.run("options.set", json!({"default_template": "basic"}));
     }
 
     const METRONOME_PICKER: &str = "settings.audio.metronomeTrack";

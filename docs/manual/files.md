@@ -97,10 +97,13 @@ every template); one of yours with the name of a starter is the one that command
 `own: true` opens only one of yours, even one named `basic` or `empty`.
 
 **Settings ▸ General ▸ Default template** picks what **File ▸ New** starts from: **basic** (the
-four drum channels, as it comes), **empty**, a starter or one of yours. It is the
-`default_template` preference (`options.set`). When one of yours that is chosen there has been
-deleted, New starts the basic project and says so; the choice stays, shown as gone, until you pick
-another.
+four drum channels, as it comes), **empty**, a starter or one of yours. One of yours with the name of
+a built-in template is a choice of its own, marked "(yours)". It is the `default_template`
+preference (`options.set`): `basic`, `empty`, a starter's title, or `yours:` and the name of one of
+yours (a bare name that is no built-in one is yours too). When one of yours that is chosen there has
+been deleted, New starts the basic project and says so; the choice stays, shown as gone, until you
+pick another. **New empty project** in the Welcome window and starting the app without a project
+always give the basic project.
 
 ## Packages
 
