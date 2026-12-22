@@ -33,7 +33,7 @@ pub fn open(app: &mut LoopcraftApp, id: &str) -> bool {
         "file.exportFlac" => (Format::Flac, None),
         "file.exportMp3" => (Format::Mp3, None),
         "file.exportOgg" => (Format::Ogg, None),
-        "file.exportMidi" => (Format::Midi, Some(Split::Single)),
+        "file.exportMidi" => (Format::Midi, None),
         "file.exportStems" => (Format::Wav, Some(Split::Channels)),
         _ => return false,
     };
@@ -481,6 +481,44 @@ mod tests {
         }
         assert_eq!(std::fs::read(dir.join("repeat.mid")).unwrap(), std::fs::read(dir.join("a.mid")).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn midi_from_the_file_menu_keeps_the_previous_wav_split() {
+        let dir = crate::rig::sandbox("wav-midi-wav");
+        std::fs::create_dir_all(&dir).unwrap();
+        let tracks = dir.join("tracks");
+        let midi = dir.join("score.mid");
+        let mut answers = [(FileDialog::ExportFolder, tracks.clone()), (FileDialog::ExportMidi, midi.clone())].into_iter();
+        let mut session = loopcraft_engine::Session::default();
+        session.jobs.sliced = true;
+        let mut rig = crate::rig::Rig::hosted(session, 1.0 / 60.0, move |app| {
+            app.with_file_picker(Box::new(move |dialog| {
+                let (expected, path) = answers.next().unwrap();
+                assert_eq!(dialog, expected);
+                Some(path.to_str().unwrap().to_owned())
+            }))
+        });
+        rig.h.state_mut().exec("channel.step", json!({"channel": 0, "step": 0}));
+        rig.h.state_mut().invoke("file.export");
+        rig.frames(2);
+        rig.click("export.split.tracks");
+        rig.click("export.go");
+        let app = rig.h.state_mut();
+        while app.session.jobs.busy() {
+            app.session.poll_jobs();
+        }
+        assert!(tracks.is_dir() && app.session.view.export.is_none());
+        for id in ["menu.file", "menu.file.sub.export", "menu.file.exportMidi", "export.go"] {
+            rig.click(id);
+        }
+        assert!(std::fs::read(midi).unwrap().starts_with(b"MThd"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let app = rig.h.state_mut();
+        assert!(app.session.view.export.is_none());
+        app.invoke("file.export");
+        assert_eq!(app.session.view.export.map(|o| (o.format, o.split)), Some((Format::Wav, Split::Tracks)));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
