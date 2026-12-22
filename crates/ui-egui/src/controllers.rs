@@ -10,7 +10,7 @@ use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use loopcraft_engine::controllers::{Controllers, Switches, relink, source_name, target_name};
 use loopcraft_engine::pianoroll::InputSource;
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
-use loopcraft_project::{ClipSource, ControllerLink, Project, ROOT_KEY};
+use loopcraft_project::{ClipSource, ControllerLink, MAX_SMOOTHING, Project, ROOT_KEY};
 use serde_json::json;
 
 use crate::midi::MidiControl;
@@ -52,6 +52,9 @@ pub(crate) struct State {
     waiting: usize,
     /// The tempo of an external clock, from when its clocks came.
     follower: Follower,
+    /// The smoothed links still gliding: their controller (MIDI channel, controller number) and
+    /// the value it last sent, which the parameter heads for.
+    glides: Vec<((u8, u8), f32)>,
 }
 
 impl State {
@@ -188,13 +191,43 @@ impl LoopcraftApp {
 
 /// The controllers that moved on the MIDI inputs this frame, each where it stands by now: with
 /// remote control on, a linked one moves its parameter, and one that was waited for is linked.
+/// A link with a smoothing time only sets where its parameter heads: [`glide`] moves it there.
 pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
     if !app.session.controllers.switches.midi_remote {
         return;
     }
     for control in controls {
-        app.exec("controller.input", json!({"channel": control.channel, "cc": control.cc, "value": control.value}));
+        let source = (control.channel, control.cc);
+        if app.session.project.controllers.iter().any(|l| (l.channel, l.cc) == source && l.smoothing > 0) {
+            let glides = &mut app.controllers.glides;
+            match glides.iter_mut().find(|(at, _)| *at == source) {
+                Some(glide) => glide.1 = control.value,
+                None => glides.push((source, control.value)),
+            }
+        } else {
+            app.exec("controller.input", json!({"channel": control.channel, "cc": control.cc, "value": control.value}));
+        }
     }
+}
+
+/// A frame of `dt` seconds of the smoothed links: each parameter moves toward where its
+/// controller was last put, across its whole range in the link's smoothing time, whether or not
+/// MIDI came this frame. A link removed (or remote control switched off) mid-glide stops where
+/// it is. Returns whether any still glides.
+fn glide(app: &mut LoopcraftApp, dt: f32) -> bool {
+    let remote = app.session.controllers.switches.midi_remote;
+    let mut glides = std::mem::take(&mut app.controllers.glides);
+    glides.retain(|&((channel, cc), to)| {
+        let project = &app.session.project;
+        let Some(link) = project.controllers.iter().find(|l| remote && (l.channel, l.cc) == (channel, cc)) else { return false };
+        let at = project.automation_level(&link.target).unwrap_or(to);
+        let step = dt.max(0.0) * 1000.0 / link.smoothing.max(1) as f32;
+        let value = if (to - at).abs() <= step { to } else { at + step.copysign(to - at) };
+        app.exec("controller.input", json!({"channel": channel, "cc": cc, "value": value}));
+        value != to
+    });
+    app.controllers.glides = glides;
+    !app.controllers.glides.is_empty()
 }
 
 /// Which controllers of one poll of the MIDI inputs remote control takes. The engine's learning
@@ -291,6 +324,10 @@ fn window(
 }
 
 pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+    // Frames keep coming while a parameter glides, MIDI or not.
+    if glide(app, ctx.input(|i| i.stable_dt)) {
+        ctx.request_repaint();
+    }
     announce(app);
     if app.session.view.remote_control && !window(app, ctx, "Remote control", workspace.min + vec2(60.0, 60.0), workspace, frame, remote) {
         app.session.view.remote_control = false;
@@ -354,7 +391,8 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     let session = &app.session;
-    let links: Vec<(String, String)> = session.project.controllers.iter().map(|link| (source_name(link), target_name(session, &link.target))).collect();
+    let links: Vec<(String, String, u32)> =
+        session.project.controllers.iter().map(|link| (source_name(link), target_name(session, &link.target), link.smoothing)).collect();
     let waiting = session.controllers.learning.len();
     let (text, cancel) = state.split_left_right_at_x(state.right() - 70.0);
     let (line, color) = match session.controllers.learning.front() {
@@ -370,12 +408,25 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     widgets::list(app, ui, "remote.list", list, links.len(), |app, ui, n, line| {
-        let Some((source, target)) = links.get(n) else { return };
+        let Some((source, target, smoothing)) = links.get(n) else { return };
+        let smoothing = *smoothing;
         let (text, remove) = line.split_left_right_at_x(line.right() - 64.0);
+        let (text, time) = text.split_left_right_at_x(text.right() - 64.0);
         let (from, to) = text.shrink2(vec2(4.0, 0.0)).split_left_right_at_fraction(0.4);
         app.register(&format!("remote.{n}"), text);
         widgets::label(ui.painter(), from, source, 12.0, t::TEXT_DIM());
         widgets::label(ui.painter(), to, target, 12.0, t::TEXT());
+        // The smoothing time on a square-law knob, so the short times have most of its travel.
+        let (knob, shown) = time.split_left_right_at_x(time.left() + time.height());
+        let shown_text = if smoothing == 0 { "Off".to_string() } else { format!("{smoothing} ms") };
+        widgets::label(ui.painter(), shown.with_min_x(shown.left() + 4.0), &shown_text, 11.0, t::TEXT_DIM());
+        let id = format!("remote.{n}.smoothing");
+        let hint = format!("Smoothing: {shown_text}. How long the parameter takes to follow the controller across its range; double-click for none");
+        let level = (smoothing as f32 / MAX_SMOOTHING as f32).sqrt();
+        if let Some(level) = widgets::knob(app, ui, &id, knob.shrink(2.0), level, 0.0, &hint) {
+            let key = app.drag_key(&id);
+            app.exec("controller.smoothing", json!({"link": n, "ms": (level * level * MAX_SMOOTHING as f32).round(), "drag": key}));
+        }
         if widgets::text_button(app, ui, &format!("remote.{n}.remove"), remove.shrink2(vec2(0.0, 2.0)), "Remove", false, "Remove this link") {
             app.exec("controller.unlink", json!({"link": n}));
         }
@@ -547,7 +598,7 @@ mod tests {
         assert!(app.notice.contains("link it to Kick volume") && app.status.is_empty(), "a notice, not an error: {}", app.notice);
         let revision = app.session.revision;
         turn(&mut app, &[[0xB0, 7, 10], [0xB0, 7, 64], [0xB0, 7, 127]]);
-        assert_eq!(app.session.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 } }]);
+        assert_eq!(app.session.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 }, smoothing: 0 }]);
         assert_eq!((volume(&app), app.session.revision), (1.0, revision + 1), "one command for the frame's sweep");
         announce(&mut app);
         assert_eq!(app.notice, "CC 7 (ch 1) now moves Kick volume");
@@ -558,7 +609,7 @@ mod tests {
         // The pitch wheel and other MIDI channels are controllers of their own.
         app.exec("controller.learn", json!({"target": {"type": "tempo"}}));
         turn(&mut app, &[[0xE2, 0x7F, 0x7F]]);
-        assert_eq!(app.session.project.controllers[1], ControllerLink { channel: 2, cc: PITCH_BEND, target: Target::Tempo });
+        assert_eq!(app.session.project.controllers[1], ControllerLink { channel: 2, cc: PITCH_BEND, target: Target::Tempo, smoothing: 0 });
         assert_eq!(app.session.project.tempo, loopcraft_project::TEMPO_RANGE.1);
         turn(&mut app, &[[0xB1, 7, 127]]);
         assert_eq!(volume(&app), 0.0, "controller 7 on another MIDI channel is not the linked one");
@@ -567,6 +618,51 @@ mod tests {
         app.exec("options.midiRemote", json!({"on": false}));
         turn(&mut app, &[[0xB0, 7, 127]]);
         assert_eq!((volume(&app), app.session.project.controllers.len()), (0.0, 2));
+    }
+
+    #[test]
+    fn a_smoothed_link_glides_its_parameter_frame_by_frame_and_stops_when_removed() {
+        let feed = Feed::default();
+        let mut app = LoopcraftApp::new(Session::default()).with_midi_input(Box::new(feed.clone()));
+        let send = |app: &mut LoopcraftApp, value: u8| {
+            feed.0.borrow_mut().push([0xB0, 7, value]);
+            app.midi_input();
+        };
+        let kick = Target::ChannelVolume { channel: 1 };
+        let level = |app: &LoopcraftApp| app.session.project.automation_level(&kick).unwrap_or(f32::NAN);
+        app.exec("options.midiRemote", json!({"on": true}));
+        app.exec("controller.link", json!({"target": {"type": "channel-volume", "channel": 1}, "cc": 7}));
+
+        // Off: each value lands at once, as it always has.
+        send(&mut app, 0);
+        assert_eq!(level(&app), 0.0);
+        send(&mut app, 127);
+        assert_eq!(level(&app), 1.0);
+        assert!(!glide(&mut app, 0.016));
+
+        // 100 ms: the parameter follows the controller over that time, frames without MIDI too.
+        app.exec("controller.smoothing", json!({"link": 0, "ms": 100}));
+        send(&mut app, 0);
+        assert_eq!(level(&app), 1.0, "a value received is not applied before its frame");
+        while glide(&mut app, 0.016) {}
+        assert_eq!(level(&app), 0.0);
+        send(&mut app, 127);
+        assert!(glide(&mut app, 0.016));
+        let first = level(&app);
+        assert!(first > 0.0 && first < 1.0, "one frame in: {first}");
+        for _ in 0..6 {
+            glide(&mut app, 0.016);
+        }
+        assert_eq!(level(&app), 1.0, "there after 112 ms");
+        assert!(!glide(&mut app, 0.016), "and still");
+
+        // A link removed mid-glide stops its parameter where it is.
+        send(&mut app, 0);
+        glide(&mut app, 0.016);
+        let stopped = level(&app);
+        app.exec("controller.unlink", json!({"link": 0}));
+        assert!(!glide(&mut app, 0.016));
+        assert_eq!(level(&app), stopped);
     }
 
     /// The audio device plays `frames` (at 48 kHz, as the output's clock moves on) and the next
@@ -873,6 +969,26 @@ midi.programChange {"program":21}"#;
 
         // The Remote control window lists the link and removes it.
         assert!(place(&h, "remote.0").width() > 0.0);
+        // Its smoothing knob, turned up, smooths the link: one undo step for the drag.
+        let knob = place(&h, "remote.0.smoothing").center();
+        let steps = h.state().session.history().0.len();
+        h.event(egui::Event::PointerMoved(knob));
+        h.event(egui::Event::PointerButton { pos: knob, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+        for y in [-20.0, -40.0] {
+            h.event(egui::Event::PointerMoved(knob + vec2(0.0, y)));
+            h.run_steps(1);
+        }
+        h.event(egui::Event::PointerButton {
+            pos: knob + vec2(0.0, -40.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        let smoothing = h.state().session.project.controllers[0].smoothing;
+        assert!(smoothing > 0, "{smoothing}");
+        assert_eq!(h.state().session.history().0.len(), steps + 1);
         // A click is whole within one frame: the harness's frames are long, and a slow press is no click.
         let remove = place(&h, "remote.0.remove").center();
         h.event(egui::Event::PointerMoved(remove));

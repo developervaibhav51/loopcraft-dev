@@ -542,7 +542,14 @@ pub struct ControllerLink {
     pub channel: u8,
     pub cc: u8,
     pub target: Target,
+    /// How many milliseconds the parameter takes to glide across its whole range after the
+    /// controller (at most [`MAX_SMOOTHING`]); 0 follows each value at once.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub smoothing: u32,
 }
+
+/// The longest a [`ControllerLink`] smooths its controller's moves over, in milliseconds.
+pub const MAX_SMOOTHING: u32 = 5000;
 
 /// What a control of the user's own control surface looks like and how it moves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

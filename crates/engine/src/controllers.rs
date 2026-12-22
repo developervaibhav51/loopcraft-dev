@@ -13,6 +13,8 @@
 //! onto a target's own range (automation clips go the same way). Controller moves, and links
 //! learned from one, are not undo steps: a hardware knob has no "before" to go back to, and a
 //! sweep would bury the history. Undoing an earlier step takes the moves made since with it.
+//! A link may smooth its controller's moves over a time (`controller.smoothing`): the frontend
+//! glides the parameter there through `controller.input`, a frame at a time.
 //! While automation is recorded, a move is written into its parameter's curve as a fader's is
 //! ([`crate::autoedit`]), and the pass is one undo step. Undoing the pass also removes any
 //! controller link learned during it.
@@ -28,7 +30,7 @@ use std::collections::VecDeque;
 
 use loopcraft_audio::{LeadIn, Renderer};
 use loopcraft_midi::sync::{MAX_POSITION, Rate};
-use loopcraft_project::{ChannelSettings, ControllerLink, PITCH_BEND, Project, STEP, Setting, TEMPO_RANGE, Target};
+use loopcraft_project::{ChannelSettings, ControllerLink, MAX_SMOOTHING, PITCH_BEND, Project, STEP, Setting, TEMPO_RANGE, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -84,6 +86,14 @@ pub const COMMANDS: &[Command] = &[
         link,
     ),
     cmd("controller.unlink", "Remove controller link", "", "", "link (its place in the project's controllers)", unlink),
+    cmd(
+        "controller.smoothing",
+        "Controller smoothing",
+        "",
+        "",
+        "link (its place in the project's controllers), ms (how long it glides across the whole range; 0 follows at once; at most 5000)",
+        smoothing,
+    ),
     no_history(cmd("controller.input", "Controller moved", "", "", "cc (0–127; 128 is the pitch wheel), value (0–1), channel? (MIDI channel 0–15)", input)),
     no_history(cmd(
         "controller.clock",
@@ -208,7 +218,7 @@ impl Controllers {
         }
         let target = self.learning.pop_front()?;
         self.learned = Some(source);
-        project.automation_scale(&target).is_some().then_some(ControllerLink { channel: source.0, cc: source.1, target })
+        project.automation_scale(&target).is_some().then_some(ControllerLink { channel: source.0, cc: source.1, target, smoothing: 0 })
     }
 
     /// Another project: what was tweaked and what waited were the old one's.
@@ -477,7 +487,7 @@ pub fn relink(links: &mut Vec<ControllerLink>, link: ControllerLink) -> Result<u
 
 fn link(s: &mut Session, p: &Value) -> Result<Value> {
     let ((target, label), (channel, cc)) = (target(s, p)?, source(p)?);
-    Ok(json!({"link": connect(s, ControllerLink { channel, cc, target })?, "label": label}))
+    Ok(json!({"link": connect(s, ControllerLink { channel, cc, target, smoothing: 0 })?, "label": label}))
 }
 
 fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
@@ -488,6 +498,20 @@ fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
     }
     links.remove(i);
     Ok(Value::Null)
+}
+
+/// How long a link's parameter takes to follow its controller across the whole range: the
+/// frontend glides it there ([`ControllerLink::smoothing`]).
+fn smoothing(s: &mut Session, p: &Value) -> Result<Value> {
+    let (i, ms) = (need_index(p, "link")?, need_index(p, "ms")?);
+    let ms = u32::try_from(ms).unwrap_or(u32::MAX).min(MAX_SMOOTHING);
+    if i >= s.project.controllers.len() {
+        return Err(missing("controller link", i));
+    }
+    if let Some(link) = s.edit().controllers.get_mut(i) {
+        link.smoothing = ms;
+    }
+    Ok(json!({"ms": ms}))
 }
 
 fn input(s: &mut Session, p: &Value) -> Result<Value> {
@@ -591,7 +615,7 @@ mod tests {
         let kick = json!({"type": "channel-volume", "channel": 1});
         assert_eq!(run(&mut s, "controller.learn", json!({"target": kick})), json!({"waiting": 1, "label": "Kick volume"}));
         cc(&mut s, 7, 0.25);
-        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 } }]);
+        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 }, smoothing: 0 }]);
         assert!(volume(&s, 0) == 0.25 && s.controllers.learning.is_empty() && s.dirty);
         run(&mut s, "controller.link", json!({"target": {"type": "channel-param", "channel": 1, "param": drum::DECAY}, "cc": 74, "channel": 2}));
         run(&mut s, "controller.input", json!({"cc": 74, "channel": 2, "value": 1}));
@@ -655,6 +679,33 @@ mod tests {
         assert_eq!(s.project.tempo, tempo);
         run(&mut s, "controller.input", json!({"cc": 7, "channel": 2, "value": 1}));
         assert_ne!(s.project.tempo, tempo);
+    }
+
+    #[test]
+    fn a_links_smoothing_is_set_capped_saved_and_cleared_with_the_link() {
+        let mut s = Session::default();
+        run(&mut s, "controller.link", json!({"target": {"type": "tempo"}, "cc": 1}));
+        assert_eq!(run(&mut s, "controller.smoothing", json!({"link": 0, "ms": 100})), json!({"ms": 100}));
+        assert_eq!(s.project.controllers[0].smoothing, 100);
+        assert_eq!(run(&mut s, "controller.smoothing", json!({"link": 0, "ms": 1e9})), json!({"ms": MAX_SMOOTHING}));
+        for bad in [json!({"link": 1, "ms": 10}), json!({"link": 0, "ms": -1}), json!({"link": 0, "ms": 0.5}), json!({"link": 0})] {
+            assert!(s.execute("controller.smoothing", &bad).is_err(), "{bad}");
+        }
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project.controllers[0].smoothing, 100, "an undo step");
+
+        // Saved with the link, and left out (as before) when off.
+        let saved = serde_json::to_value(&s.project.controllers).unwrap();
+        assert_eq!(saved[0]["smoothing"], 100);
+        let back: Vec<ControllerLink> = serde_json::from_value(saved).unwrap();
+        assert_eq!(back, s.project.controllers);
+        let old: ControllerLink = serde_json::from_value(json!({"channel": 0, "cc": 1, "target": {"type": "tempo"}})).unwrap();
+        assert_eq!(old.smoothing, 0);
+        assert!(serde_json::to_value(&old).unwrap().get("smoothing").is_none());
+
+        // Linked anew, the controller follows at once again.
+        run(&mut s, "controller.link", json!({"target": {"type": "tempo"}, "cc": 1}));
+        assert_eq!(s.project.controllers[0].smoothing, 0);
     }
 
     #[test]
