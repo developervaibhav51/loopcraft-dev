@@ -542,8 +542,7 @@ pub struct ControllerLink {
     pub channel: u8,
     pub cc: u8,
     pub target: Target,
-    /// How many milliseconds the parameter takes to glide across its whole range after the
-    /// controller (at most [`MAX_SMOOTHING`]); 0 follows each value at once.
+    /// Milliseconds to reach the latest controller value (at most [`MAX_SMOOTHING`]). Zero follows each value at once.
     #[serde(default, deserialize_with = "load_smoothing", skip_serializing_if = "is_zero")]
     pub smoothing: u32,
     /// Identifies a live mapping across project edits. New and loaded links get a fresh identity.

@@ -91,7 +91,7 @@ pub const COMMANDS: &[Command] = &[
         "Controller smoothing",
         "",
         "",
-        "link (its place in the project's controllers), ms (how long it glides across the whole range; 0 follows at once; at most 5000)",
+        "link (its place in the project's controllers), ms (time to reach the latest controller value; 0 follows at once; at most 5000)",
         smoothing,
     ),
     no_history(cmd(
@@ -512,7 +512,7 @@ fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// How long a link's parameter takes to follow its controller across the whole range: the
+/// How long a link's parameter takes to reach its controller's latest value: the
 /// frontend glides it there ([`ControllerLink::smoothing`]).
 fn smoothing(s: &mut Session, p: &Value) -> Result<Value> {
     let (i, ms) = (need_index(p, "link")?, need_index(p, "ms")?);

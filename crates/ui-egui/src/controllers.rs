@@ -53,11 +53,15 @@ pub(crate) struct State {
     /// The tempo of an external clock, from when its clocks came.
     follower: Follower,
     glides: Vec<Glide>,
+    /// The mapping whose smoothing knob received the pointer press.
+    smoothing_drag: Option<u64>,
 }
 
 /// Keep the continuous position before a stepped parameter quantizes it.
 struct Glide {
     instance: u64,
+    start: f64,
+    progress: f64,
     at: f64,
     destination: MidiControl,
 }
@@ -207,9 +211,14 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
         let link = app.session.project.controllers.iter().find(|l| (l.channel, l.cc) == source);
         if let Some(link) = link.filter(|l| l.smoothing > 0 && !app.session.controllers.awaiting(source)) {
             if let Some(glide) = glides.iter_mut().find(|g| g.instance == link.instance) {
-                glide.destination = *control;
+                if glide.destination.value != control.value {
+                    glide.start = glide.at;
+                    glide.progress = 0.0;
+                    glide.destination = *control;
+                }
             } else if let Some(at) = app.session.project.automation_level(&link.target) {
-                glides.push(Glide { instance: link.instance, at: f64::from(at), destination: *control });
+                let at = f64::from(at);
+                glides.push(Glide { instance: link.instance, start: at, progress: 0.0, at, destination: *control });
             }
         } else {
             glides.retain(|g| (g.destination.channel, g.destination.cc) != source);
@@ -219,7 +228,7 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
 }
 
 /// A frame of `dt` seconds of the smoothed links: each parameter moves toward where its
-/// controller was last put, across its whole range in the link's smoothing time, whether or not
+/// controller was last put, reaching that value in the link's smoothing time, whether or not
 /// MIDI came this frame. A link removed (or remote control switched off) mid-glide stops where
 /// it is. Returns whether any still glides.
 fn glide(app: &mut LoopcraftApp, dt: f32) -> bool {
@@ -229,9 +238,9 @@ fn glide(app: &mut LoopcraftApp, dt: f32) -> bool {
         let Some(link) = app.session.project.controllers.iter().find(|l| remote && l.instance == g.instance && l.smoothing > 0) else { return false };
         let MidiControl { channel, cc, value } = g.destination;
         let to = f64::from(value);
-        let step = f64::from(dt.max(0.0)) * 1000.0 / f64::from(link.smoothing);
+        g.progress += f64::from(dt.max(0.0)) * 1000.0 / f64::from(link.smoothing);
         // Frame durations arrive as f32. Snap the last rounding error to the exact endpoint.
-        g.at = if (to - g.at).abs() <= step + f64::from(f32::EPSILON) { to } else { g.at + step.copysign(to - g.at) };
+        g.at = if g.progress >= 1.0 - f64::from(f32::EPSILON) { to } else { g.start + (to - g.start) * g.progress };
         app.exec("controller.input", json!({"channel": channel, "cc": cc, "value": g.at, "interpolated": true}));
         g.at != to
     });
@@ -430,11 +439,22 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
         let shown_text = if smoothing == 0 { "Off".to_string() } else { format!("{smoothing} ms") };
         widgets::label(ui.painter(), shown.with_min_x(shown.left() + 4.0), &shown_text, 11.0, t::TEXT_DIM());
         let id = format!("remote.{n}.smoothing");
-        let hint = format!("Smoothing: {shown_text}. How long the parameter takes to follow the controller across its range; double-click for none");
+        let hint = format!("Smoothing: {shown_text}. Time to reach the latest controller value. Double-click for none");
         let level = (smoothing as f32 / MAX_SMOOTHING as f32).sqrt();
-        if let Some(level) = widgets::knob(app, ui, &id, knob.shrink(2.0), level, 0.0, &hint) {
+        let change = widgets::knob(app, ui, &id, knob.shrink(2.0), level, 0.0, &hint);
+        let widget = egui::Id::unique(&id);
+        let instance = app.session.project.controllers.get(n).map(|link| link.instance);
+        if ui.input(|i| i.pointer.primary_pressed()) && ui.ctx().read_response(widget).is_some_and(|r| r.is_pointer_button_down_on()) {
+            app.controllers.smoothing_drag = instance;
+        }
+        let dragging = ui.ctx().is_being_dragged(widget);
+        if let Some(level) = change.filter(|_| !dragging || app.controllers.smoothing_drag == instance) {
             let key = app.drag_key(&id);
             app.exec("controller.smoothing", json!({"link": n, "ms": (level * level * MAX_SMOOTHING as f32).round(), "drag": key}));
+            if dragging {
+                // Turning smoothing off invalidates the link's pending glide even during this drag.
+                app.controllers.smoothing_drag = app.session.project.controllers.get(n).map(|link| link.instance);
+            }
         }
         if widgets::text_button(app, ui, &format!("remote.{n}.remove"), remove.shrink2(vec2(0.0, 2.0)), "Remove", false, "Remove this link") {
             app.exec("controller.unlink", json!({"link": n}));
@@ -665,6 +685,16 @@ mod tests {
         assert!(!glide(&mut app, 0.004));
         assert_eq!(level(&app), 1.0, "there after exactly 100 ms");
         assert!(!glide(&mut app, 0.016), "and still");
+
+        send(&mut app, 64);
+        assert!(!glide(&mut app, 0.100));
+        assert_eq!(level(&app), 64.0 / 127.0);
+        send(&mut app, 65);
+        assert!(glide(&mut app, 0.016));
+        assert!(level(&app) > 64.0 / 127.0 && level(&app) < 65.0 / 127.0);
+        send(&mut app, 65); // A repeated value keeps the same arrival time.
+        assert!(!glide(&mut app, 0.084));
+        assert_eq!(level(&app), 65.0 / 127.0);
 
         // A link removed mid-glide stops its parameter where it is.
         send(&mut app, 0);
@@ -1001,6 +1031,28 @@ midi.programChange {"program":21}"#;
         clocked(&mut app, SyncMessage::Stop, 1_000_000);
         clocked(&mut app, SyncMessage::Position(16), 1_000_000);
         assert_eq!(app.session.with_renderer(|r| (r.playing, r.pos_ticks())), (false, 384.0));
+    }
+
+    #[test]
+    fn learning_a_replacement_during_a_smoothing_drag_leaves_the_other_link_alone() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 0.016);
+        rig.run("view.remoteControl", json!({}));
+        rig.run("controller.link", json!({"target": Target::Tempo, "cc": 7}));
+        rig.run("controller.link", json!({"target": Target::ChannelVolume { channel: 1 }, "cc": 8}));
+        let knob = rig.rect("remote.0.smoothing").center();
+        rig.h.event(egui::Event::PointerMoved(knob));
+        rig.h.event(egui::Event::PointerButton { pos: knob, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        rig.frames(1);
+        rig.h.event(egui::Event::PointerMoved(knob - vec2(0.0, 20.0)));
+        rig.frames(1);
+        assert!(rig.app().session.project.controllers[0].smoothing > 0);
+        let app = rig.h.state_mut();
+        app.exec("controller.learn", json!({"target": Target::Tempo}));
+        move_cc(app, 1.0);
+        assert_eq!(app.session.project.controllers[0].cc, 8);
+        rig.h.event(egui::Event::PointerMoved(knob - vec2(0.0, 40.0)));
+        rig.frames(1);
+        assert_eq!(rig.app().session.project.controllers[0].smoothing, 0);
     }
 
     #[test]
