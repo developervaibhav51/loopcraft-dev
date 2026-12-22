@@ -64,6 +64,8 @@ struct Glide {
     progress: f64,
     at: f64,
     destination: MidiControl,
+    /// The level `destination` maps to: a mapping changed mid-glide restarts it from `at`.
+    to: f64,
 }
 
 impl State {
@@ -210,15 +212,17 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
         let glides = &mut app.controllers.glides;
         let link = app.session.project.controllers.iter().find(|l| (l.channel, l.cc) == source);
         if let Some(link) = link.filter(|l| l.smoothing > 0 && !app.session.controllers.awaiting(source)) {
+            let to = f64::from(link.mapping.apply(control.value));
             if let Some(glide) = glides.iter_mut().find(|g| g.instance == link.instance) {
                 if glide.destination.value != control.value {
                     glide.start = glide.at;
                     glide.progress = 0.0;
                     glide.destination = *control;
+                    glide.to = to;
                 }
             } else if let Some(at) = app.session.project.automation_level(&link.target) {
                 let at = f64::from(at);
-                glides.push(Glide { instance: link.instance, start: at, progress: 0.0, at, destination: *control });
+                glides.push(Glide { instance: link.instance, start: at, progress: 0.0, at, destination: *control, to });
             }
         } else {
             glides.retain(|g| (g.destination.channel, g.destination.cc) != source);
@@ -238,6 +242,9 @@ fn glide(app: &mut LoopcraftApp, dt: f32) -> bool {
         let Some(link) = app.session.project.controllers.iter().find(|l| remote && l.instance == g.instance && l.smoothing > 0) else { return false };
         let MidiControl { channel, cc, value } = g.destination;
         let to = f64::from(link.mapping.apply(value));
+        if to != g.to {
+            (g.start, g.progress, g.to) = (g.at, 0.0, to);
+        }
         g.progress += f64::from(dt.max(0.0)) * 1000.0 / f64::from(link.smoothing);
         // Frame durations arrive as f32. Snap the last rounding error to the exact endpoint.
         g.at = if g.progress >= 1.0 - f64::from(f32::EPSILON) { to } else { g.start + (to - g.start) * g.progress };
@@ -736,6 +743,26 @@ mod tests {
         assert!(level > 0.0 && level < 0.5);
         assert!(!glide(&mut app, 0.084));
         assert_eq!(app.session.project.automation_level(&target), Some(1.0));
+    }
+
+    #[test]
+    fn a_mapping_changed_mid_glide_heads_for_its_new_level_from_where_the_glide_stands() {
+        let mut app = LoopcraftApp::new(Session::default());
+        let target = Target::ChannelVolume { channel: 1 };
+        smoothed_cc(&mut app, target.clone());
+        app.exec("controller.smoothing", json!({"link": 0, "ms": 1000}));
+        app.exec("channel.set", json!({"channel": 0, "volume": 0.0}));
+        move_cc(&mut app, 1.0);
+        assert!(glide(&mut app, 0.8));
+        let level = |app: &LoopcraftApp| app.session.project.automation_level(&target).unwrap_or(f32::NAN);
+        let reached = level(&app);
+        assert!(reached > 0.7 && reached < 0.9, "{reached}");
+        app.exec("controller.set", json!({"link": 0, "mapping": "inverted"}));
+        assert!(glide(&mut app, 0.016));
+        let next = level(&app);
+        assert!(next < reached && next > reached - 0.05, "no jump: {reached} -> {next}");
+        assert!(!glide(&mut app, 1.0));
+        assert_eq!(level(&app), 0.0);
     }
 
     #[test]
