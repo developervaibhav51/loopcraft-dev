@@ -648,6 +648,12 @@ impl ControllerLink {
         Self { channel, cc, target, mapping: Mapping::Default, smoothing: 0, instance: next_instance() }
     }
 
+    /// Makes this another live mapping: for a link that moves between the project's and the global
+    /// links, so a copy undo leaves behind keeps no glide of the original.
+    pub fn renew(&mut self) {
+        self.instance = next_instance();
+    }
+
     /// Switching smoothing off ends the pending glide even if switched back on before a frame.
     pub fn set_smoothing(&mut self, ms: u32) {
         if ms == 0 && self.smoothing != 0 {

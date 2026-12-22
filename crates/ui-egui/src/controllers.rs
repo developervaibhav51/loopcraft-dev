@@ -214,8 +214,14 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
     }
     for control in controls {
         let source = (control.channel, control.cc);
-        let glides = &mut app.controllers.glides;
         let link = linked(&app.session.project, source);
+        let glides = &mut app.controllers.glides;
+        // The newest move takes its parameter over from a glide through another link.
+        if let Some(link) = &link {
+            let project = &app.session.project;
+            glides
+                .retain(|g| g.instance == link.instance || linked(project, (g.destination.channel, g.destination.cc)).is_none_or(|l| l.target != link.target));
+        }
         if let Some(link) = link.filter(|l| l.smoothing > 0 && !app.session.controllers.awaiting(source)) {
             let to = f64::from(link.mapping.apply(control.value));
             let history_step = app.session.history_step();
@@ -833,6 +839,45 @@ mod tests {
         app.exec("controller.unlink", json!({"link": 0}));
         move_cc(&mut app, 0.0);
         assert_eq!(app.session.project.automation_level(&target), Some(0.0));
+    }
+
+    #[test]
+    fn a_global_copy_undo_leaves_behind_does_not_continue_the_project_links_glide() {
+        let mut app = LoopcraftApp::new(Session::default());
+        let target = Target::ChannelVolume { channel: 1 };
+        let level = |app: &LoopcraftApp| app.session.project.automation_level(&target).unwrap_or(f32::NAN);
+        smoothed_cc(&mut app, target.clone());
+        app.exec("channel.set", json!({"channel": 0, "volume": 1.0}));
+        app.exec("controller.global", json!({"link": 0, "global": true}));
+        app.exec("edit.undo", json!({}));
+        assert_eq!((app.session.project.controllers.len(), linked(&app.session.project, (0, 7)).map(|l| l.smoothing)), (1, Some(100)));
+        move_cc(&mut app, 0.0);
+        assert!(glide(&mut app, 0.016));
+        app.exec("controller.unlink", json!({"link": 0}));
+        let held = level(&app);
+        assert!(!glide(&mut app, 0.100), "the global copy is another link");
+        assert_eq!(level(&app), held);
+        move_cc(&mut app, 0.0);
+        assert!(glide(&mut app, 0.016), "a fresh move glides through the global link");
+        assert!(level(&app) < held);
+    }
+
+    #[test]
+    fn a_newer_move_through_another_link_takes_over_a_gliding_parameter() {
+        let mut app = LoopcraftApp::new(Session::default());
+        let target = Target::ChannelVolume { channel: 1 };
+        let level = |app: &LoopcraftApp| app.session.project.automation_level(&target).unwrap_or(f32::NAN);
+        app.exec("options.midiRemote", json!({"on": true}));
+        app.exec("controller.link", json!({"cc": 7, "target": target, "global": true}));
+        app.exec("controller.smoothing", json!({"link": 0, "ms": 100, "global": true}));
+        app.exec("controller.link", json!({"cc": 8, "target": target}));
+        app.exec("channel.set", json!({"channel": 0, "volume": 1.0}));
+        move_cc(&mut app, 0.0);
+        assert!(glide(&mut app, 0.016));
+        moved(&mut app, &[MidiControl { channel: 0, cc: 8, value: 1.0 }]);
+        assert_eq!(level(&app), 1.0);
+        assert!(!glide(&mut app, 0.016));
+        assert_eq!(level(&app), 1.0, "the newer value holds");
     }
 
     #[test]

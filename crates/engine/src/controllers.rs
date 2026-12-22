@@ -684,15 +684,18 @@ fn regroup(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need_index(p, "link")?;
     let global = flag(p, "global")?.ok_or_else(|| Error::BadParam("'global' (true or false: the list the link goes to) is required".into()))?;
     if global {
-        let link = s.project.controllers.get(i).cloned().ok_or_else(|| missing("controller link", i))?;
+        let mut link = s.project.controllers.get(i).cloned().ok_or_else(|| missing("controller link", i))?;
         midi_target_label(s, &link.target)?;
+        link.renew();
         let (at, warning) = connect(s, link, true)?;
         take(&mut s.edit().controllers, i)?;
         return Ok(warned(json!({"link": at, "global": true}), warning));
     }
     let link = crate::prefs::with(|prefs| prefs.global_links.get(i).cloned()).ok_or_else(|| missing("global controller link", i))?;
     link.target(&s.project).ok_or_else(|| Error::NotFound("global controller target is missing".into()))?;
-    let at = relink(&mut s.edit().controllers, link.link)?;
+    let mut link = link.link;
+    link.renew();
+    let at = relink(&mut s.edit().controllers, link)?;
     let (_, warning) = crate::prefs::edit_global_links(|links| take(links, i))?;
     Ok(warned(json!({"link": at, "global": false}), warning))
 }
