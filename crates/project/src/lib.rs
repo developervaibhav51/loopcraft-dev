@@ -547,7 +547,7 @@ impl Scale {
 pub const PITCH_BEND: u8 = 128;
 
 /// A hardware controller driving a parameter: the control change `cc` (or [`PITCH_BEND`]) on MIDI
-/// channel `channel` (0..=15) moves `target` across its range.
+/// channel `channel` (0..=15) moves `target` across its range, shaped by `mapping`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ControllerLink {
     pub channel: u8,
@@ -559,11 +559,81 @@ pub struct ControllerLink {
     /// Identifies a live mapping across project edits. New and loaded links get a fresh identity.
     #[serde(skip, default = "next_instance")]
     pub instance: u64,
+    /// (Projects saved before links had one load as [`Mapping::Default`].)
+    #[serde(default, skip_serializing_if = "Mapping::is_default")]
+    pub mapping: Mapping,
+}
+
+/// How a linked controller's position (0..1) becomes its parameter's level (0..1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mapping {
+    /// One to one.
+    #[default]
+    Default,
+    /// The other way round: the bottom of the controller is the top of the range.
+    Inverted,
+    /// More sensitive at the low end.
+    Log,
+    /// More sensitive at the high end.
+    InvertedLog,
+    /// The bottom of the range until the controller passes halfway, then the top.
+    Switch,
+    /// The controller sweeps the lower half of the range.
+    FirstHalf,
+    /// The controller sweeps the upper half of the range.
+    LastHalf,
+}
+
+impl Mapping {
+    pub const ALL: [Mapping; 7] =
+        [Mapping::Default, Mapping::Inverted, Mapping::Log, Mapping::InvertedLog, Mapping::Switch, Mapping::FirstHalf, Mapping::LastHalf];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mapping::Default => "Default",
+            Mapping::Inverted => "Inverted",
+            Mapping::Log => "Log scale",
+            Mapping::InvertedLog => "Inverted log scale",
+            Mapping::Switch => "Switch",
+            Mapping::FirstHalf => "First half",
+            Mapping::LastHalf => "Last half",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Mapping::Default
+    }
+
+    /// The level a controller at `value` gives. A value that is no number is the bottom of the
+    /// controller, as [`Scale::units`] takes it.
+    pub fn apply(self, value: f32) -> f32 {
+        // How far the log curves bend: Log gives about 0.74 at mid-travel, Inverted log about 0.24.
+        const BEND: f32 = 9.0;
+        let v = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+        let level = match self {
+            Mapping::Default => v,
+            Mapping::Inverted => 1.0 - v,
+            Mapping::Log => (BEND * v).ln_1p() / BEND.ln_1p(),
+            Mapping::InvertedLog => (v * BEND.ln_1p()).exp_m1() / BEND,
+            Mapping::Switch => {
+                if v > 0.5 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Mapping::FirstHalf => v * 0.5,
+            Mapping::LastHalf => 0.5 + v * 0.5,
+        };
+        // (The log curves may round a hair past the ends.)
+        level.clamp(0.0, 1.0)
+    }
 }
 
 impl ControllerLink {
     pub fn new(channel: u8, cc: u8, target: Target) -> Self {
-        Self { channel, cc, target, smoothing: 0, instance: next_instance() }
+        Self { channel, cc, target, mapping: Mapping::Default, smoothing: 0, instance: next_instance() }
     }
 
     /// Switching smoothing off ends the pending glide even if switched back on before a frame.
@@ -577,7 +647,7 @@ impl ControllerLink {
 
 impl PartialEq for ControllerLink {
     fn eq(&self, other: &Self) -> bool {
-        (self.channel, self.cc, &self.target, self.smoothing) == (other.channel, other.cc, &other.target, other.smoothing)
+        (self.channel, self.cc, &self.target, self.mapping, self.smoothing) == (other.channel, other.cc, &other.target, other.mapping, other.smoothing)
     }
 }
 
