@@ -63,7 +63,12 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
 /// dialog open.
 fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
     let Some(path) = pick_path(app, options.format, options.split) else { return false };
-    app.exec("file.export", options.dialog_params(&path)).is_some()
+    if app.exec("file.export", options.dialog_params(&path)).is_none() {
+        return false;
+    }
+    // MIDI writes one file, but the disabled audio split is still part of the dialog settings.
+    app.session.view.last_export = Some(*options);
+    true
 }
 
 fn pick_path(app: &mut LoopcraftApp, format: Format, split: Split) -> Option<String> {
@@ -476,6 +481,51 @@ mod tests {
         }
         assert_eq!(std::fs::read(dir.join("repeat.mid")).unwrap(), std::fs::read(dir.join("a.mid")).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn midi_export_remembers_the_audio_split_and_repeat_preserves_the_destination_until_publish() {
+        let dir = crate::rig::sandbox("repeat-midi");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("score.mid");
+        let answer = path.to_str().unwrap().to_owned();
+        let mut session = loopcraft_engine::Session::default();
+        session.jobs.sliced = true;
+        let mut rig = crate::rig::Rig::hosted(session, 1.0 / 60.0, move |app| {
+            app.with_file_picker(Box::new(move |dialog| {
+                assert_eq!(dialog, FileDialog::ExportMidi);
+                Some(answer.clone())
+            }))
+        });
+        rig.h.state_mut().exec("channel.step", json!({"channel": 0, "step": 0}));
+        rig.h.state_mut().invoke("file.export");
+        rig.frames(2);
+        rig.click("export.split.tracks");
+        rig.click("export.format.midi");
+        rig.click("export.go");
+        assert!(std::fs::read(&path).unwrap().starts_with(b"MThd"));
+        let app = rig.h.state_mut();
+        app.invoke("file.export");
+        assert_eq!(app.session.view.export.unwrap().split, Split::Tracks);
+
+        std::fs::write(&path, b"original").unwrap();
+        for cancel in [true, false] {
+            app.invoke("file.exportLast");
+            app.session.poll_jobs();
+            assert_eq!(std::fs::read(&path).unwrap(), b"original");
+            if cancel {
+                app.session.cancel_jobs(None).unwrap();
+            } else {
+                // Remove the staged file to force the final rename to fail.
+                let staged = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path()).find(|p| p != &path).unwrap();
+                std::fs::remove_file(staged).unwrap();
+                app.session.poll_jobs();
+                assert!(app.session.jobs.finished.last().unwrap().result.is_err());
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), b"original");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
