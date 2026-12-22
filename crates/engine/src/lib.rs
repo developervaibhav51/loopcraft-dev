@@ -695,6 +695,11 @@ impl Session {
         !self.redo.is_empty()
     }
 
+    /// Changes whenever undo or redo restores a snapshot.
+    pub fn history_step(&self) -> usize {
+        self.scripts.stepped
+    }
+
     /// The selected mixer tracks, ascending: those selected together while the selected insert is
     /// one of them, else the selected insert alone.
     pub fn inserts(&self) -> Vec<usize> {

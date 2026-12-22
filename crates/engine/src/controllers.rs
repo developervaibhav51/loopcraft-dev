@@ -86,6 +86,7 @@ pub const COMMANDS: &[Command] = &[
         link,
     ),
     cmd("controller.unlink", "Remove controller link", "", "", "link (its place in the project's controllers)", unlink),
+    cmd("controller.reset", "Reset controller mapping and smoothing", "", "", "link (its place in the project's controllers)", reset),
     cmd(
         "controller.set",
         "Set controller mapping",
@@ -532,6 +533,14 @@ fn smoothing(s: &mut Session, p: &Value) -> Result<Value> {
         link.set_smoothing(ms);
     }
     Ok(json!({"ms": ms}))
+}
+
+fn reset(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = need_index(p, "link")?;
+    let link = s.edit().controllers.get_mut(i).ok_or_else(|| missing("controller link", i))?;
+    link.mapping = Mapping::Default;
+    link.set_smoothing(0);
+    Ok(json!({"mapping": link.mapping, "ms": link.smoothing}))
 }
 
 fn set_mapping(s: &mut Session, p: &Value) -> Result<Value> {

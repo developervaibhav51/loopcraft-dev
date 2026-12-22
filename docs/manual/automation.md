@@ -162,7 +162,8 @@ Changing it is an undo step.
   selected channel.
 - **Smoothing**: the small knob on each link sets how long its parameter takes to glide from its
   current level to the latest controller value, up to 5 seconds. At
-  **Off** (double-click the knob) each value lands at once. Removing the link clears it.
+  **Off** (double-click the knob) each value lands at once. **Reset** keeps the link, restores
+  **Default** mapping and turns smoothing off. Undo restores both settings together.
 
 Links are saved with the project. Ordinary controller moves stay outside the undo history.
 Moves recorded as automation belong to the pass's single undo step.

@@ -19,7 +19,7 @@ use crate::widgets::{self, LINE};
 use crate::{LoopcraftApp, piano};
 
 const PAD: f32 = 12.0;
-const REMOTE: egui::Vec2 = vec2(520.0, 270.0);
+const REMOTE: egui::Vec2 = vec2(572.0, 270.0);
 /// The touch controller: a 4×4 grid of pads beside two octaves of keys, both from C5 up.
 const PAD_SIZE: f32 = 44.0;
 const GAP: f32 = 6.0;
@@ -60,6 +60,7 @@ pub(crate) struct State {
 /// Keep the continuous position before a stepped parameter quantizes it.
 struct Glide {
     instance: u64,
+    history_step: usize,
     start: f64,
     progress: f64,
     at: f64,
@@ -213,7 +214,8 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
         let link = app.session.project.controllers.iter().find(|l| (l.channel, l.cc) == source);
         if let Some(link) = link.filter(|l| l.smoothing > 0 && !app.session.controllers.awaiting(source)) {
             let to = f64::from(link.mapping.apply(control.value));
-            if let Some(glide) = glides.iter_mut().find(|g| g.instance == link.instance) {
+            let history_step = app.session.history_step();
+            if let Some(glide) = glides.iter_mut().find(|g| g.instance == link.instance && g.history_step == history_step) {
                 if glide.destination.value != control.value {
                     glide.start = glide.at;
                     glide.progress = 0.0;
@@ -222,7 +224,7 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
                 }
             } else if let Some(at) = app.session.project.automation_level(&link.target) {
                 let at = f64::from(at);
-                glides.push(Glide { instance: link.instance, start: at, progress: 0.0, at, destination: *control, to });
+                glides.push(Glide { instance: link.instance, history_step, start: at, progress: 0.0, at, destination: *control, to });
             }
         } else {
             glides.retain(|g| (g.destination.channel, g.destination.cc) != source);
@@ -239,6 +241,9 @@ fn glide(app: &mut LoopcraftApp, dt: f32) -> bool {
     let remote = app.session.controllers.switches.midi_remote;
     let mut glides = std::mem::take(&mut app.controllers.glides);
     glides.retain_mut(|g| {
+        if g.history_step != app.session.history_step() {
+            return false;
+        }
         let Some(link) = app.session.project.controllers.iter().find(|l| remote && l.instance == g.instance && l.smoothing > 0) else { return false };
         let MidiControl { channel, cc, value } = g.destination;
         let to = f64::from(link.mapping.apply(value));
@@ -435,6 +440,7 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
     widgets::list(app, ui, "remote.list", list, links.len(), |app, ui, n, line| {
         let Some(link) = links.get(n) else { return };
         let (text, remove) = line.split_left_right_at_x(line.right() - 64.0);
+        let (text, reset) = text.split_left_right_at_x(text.right() - 52.0);
         let (text, time) = text.split_left_right_at_x(text.right() - 64.0);
         let (text, shape) = text.split_left_right_at_x(text.right() - 128.0);
         let (from, to) = text.shrink2(vec2(4.0, 0.0)).split_left_right_at_fraction(0.4);
@@ -470,6 +476,9 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
                 // Turning smoothing off invalidates the link's pending glide even during this drag.
                 app.controllers.smoothing_drag = app.session.project.controllers.get(n).map(|link| link.instance);
             }
+        }
+        if widgets::text_button(app, ui, &format!("remote.{n}.reset"), reset.shrink(2.0), "Reset", false, "Restore Default mapping and turn smoothing off") {
+            app.exec("controller.reset", json!({"link": n}));
         }
         if widgets::text_button(app, ui, &format!("remote.{n}.remove"), remove.shrink2(vec2(0.0, 2.0)), "Remove", false, "Remove this link") {
             app.exec("controller.unlink", json!({"link": n}));
@@ -763,6 +772,52 @@ mod tests {
         assert!(next < reached && next > reached - 0.05, "no jump: {reached} -> {next}");
         assert!(!glide(&mut app, 1.0));
         assert_eq!(level(&app), 0.0);
+    }
+
+    #[test]
+    fn undoing_a_recorded_glide_keeps_the_restored_curve_and_redo() {
+        let mut app = LoopcraftApp::new(Session::default());
+        let target = Target::ChannelVolume { channel: 1 };
+        smoothed_cc(&mut app, target.clone());
+        app.exec("controller.smoothing", json!({"link": 0, "ms": 5000}));
+        app.exec("transport.mode", json!({"mode": "song"}));
+        app.exec("automation.add", json!({"target": target, "place": true}));
+        app.exec("options.recordAutomation", json!({"on": true}));
+        app.exec("transport.record", json!({"on": true}));
+        app.exec("transport.play", json!({}));
+        app.session.with_renderer(|r| r.render(&mut [0.0; 960]));
+        let before = app.session.project.automation[0].clone();
+        move_cc(&mut app, 0.0);
+        assert!(glide(&mut app, 0.016));
+        let take = app.session.project.automation[0].clone();
+        assert_ne!(take, before);
+        app.exec("edit.undo", json!({}));
+        app.session.with_renderer(|r| r.render(&mut [0.0; 960]));
+        assert!(!glide(&mut app, 0.016));
+        assert_eq!(app.session.project.automation[0], before);
+        assert!(app.session.can_redo());
+        app.exec("edit.redo", json!({}));
+        assert_eq!(app.session.project.automation[0], take);
+    }
+
+    #[test]
+    fn resetting_a_link_clears_both_settings_and_stops_its_glide() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 0.016);
+        rig.run("view.remoteControl", json!({}));
+        let app = rig.h.state_mut();
+        let target = Target::ChannelVolume { channel: 1 };
+        smoothed_cc(app, target.clone());
+        app.exec("controller.set", json!({"link": 0, "mapping": "inverted"}));
+        let before = app.session.project.controllers.clone();
+        move_cc(app, 1.0);
+        assert!(glide(app, 0.016));
+        rig.frames(1);
+        rig.click("remote.0.reset");
+        let app = rig.h.state_mut();
+        assert_eq!(app.session.project.controllers, [ControllerLink::new(0, 7, target)]);
+        assert!(!glide(app, 0.016));
+        app.exec("edit.undo", json!({}));
+        assert_eq!(app.session.project.controllers, before);
     }
 
     #[test]
