@@ -63,7 +63,7 @@ pub const COMMANDS: &[Command] = &[
         let (browser, theme, snap, layout) = (s.view.browser, s.view.theme, s.view.snap, s.view.layout);
         let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
         let arrange = crate::arrange::State { snap: s.view.arrange.snap, ..Default::default() };
-        s.view = crate::View { browser, theme, snap, piano, arrange, layout, ..crate::View::default() };
+        s.view = crate::View { browser, theme, snap, piano, arrange, layout, last_export: s.view.last_export, ..crate::View::default() };
         if layout == crate::views::Layout::Windows {
             // As windows, the rack floats over the others and the mixer is closed until opened.
             (s.view.floating, s.view.mixer) = (crate::views::Floating::WINDOWS, false);

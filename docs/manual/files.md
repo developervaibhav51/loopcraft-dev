@@ -196,6 +196,11 @@ file. **Export…** then asks where to save. MIDI files are written immediately.
 background after the dialog closes, so you can go on working and playing (see [Renders in the background](#renders-in-the-background)).
 A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.ogg`, `.mid`).
 
+**File ▸ Export ▸ Last exported format…** asks for a new file or folder and repeats the last
+audio or MIDI export you started from the dialog in this session. It uses the current project
+with the same settings. Opening the dialog again selects the file type and split for the menu
+item you chose and keeps the other settings. Cancelling leaves the last export unchanged.
+
 ![The export dialog set to a 24 bit WAV of the full song](images/export-dialog.png)
 
 | Option | Choices | Notes |
