@@ -14,7 +14,7 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 |---|---|
 | Six tool buttons | Draw, paint, delete, mute, select, slice |
 | **Slide**, **Porta** | The notes the draw and paint tools lay down are slide notes, or portamento notes (see [Portamento notes](#portamento-notes)). One at a time; with both off they lay down plain notes |
-| Snap box | The grid notes are drawn and moved on in the piano roll: **Main** (the default) follows the toolbar's snap and shows it, or pick a grid of its own (Line, Step, Beat, Bar, none, Half beat, 1/6 beat or 1/3 beat) that leaves the toolbar and the playlist as they are |
+| Snap box | The grid notes are drawn and moved on in the piano roll: **Main** (the default) follows the toolbar's snap and shows it, or pick a grid of its own (Line, Step, Beat, Bar, none, Half beat, 1/6 step, 1/4 step, 1/3 step, 1/2 step, 1/6 beat, 1/4 beat or 1/3 beat) that leaves the toolbar and the playlist as they are. The grid draws its lines, and **Line** follows the zoom (quarter steps zoomed right in, steps as the piano roll opens, then beats, bars and runs of bars zoomed out). A new grid, picked or Line's at a new zoom, is the length of the next notes drawn, until you draw or resize a note to another length |
 | Channel box | The channel being edited. Pick another without leaving the piano roll |
 | Root and scale boxes | The scale tinted on the keys and rows. Click for the next, right-click for the one before |
 | **Snap** | Notes drawn and moved land on the tinted scale. Right-click for notes played on a MIDI keyboard or the typing keyboard |
@@ -33,7 +33,7 @@ or moving the keyboard cursor beyond the range also leaves the preset.
 | Tool | What it does |
 |---|---|
 | Draw | Click to add a note. Drag a note to move it, drag its right edge to resize it. Right-click a note to delete it; with any tool, drag with the right button to delete every note you pass over |
-| Paint | Drag to lay down a run of notes on the snap grid |
+| Paint | Drag to lay down a run of notes on the snap grid. With 1/6 beat or 1/3 beat, each new note starts on the first division at or after the previous note ends. Hold Alt to paint freely |
 | Delete | Click or drag over notes to remove them |
 | Mute | Click a note to silence it or bring it back |
 | Select | Drag a box around notes; click one to pick it |

@@ -47,10 +47,7 @@ fn assert_guides(rig: &mut Rig, editor: &str, snap: &str, ticks: impl IntoIterat
     for tick in ticks {
         let (x, grid) = tick_x(rig, editor, tick);
         assert!(
-            rig.h.output().shapes.iter().any(|shape| matches!(&shape.shape,
-                egui::Shape::LineSegment { points: [top, bottom], .. }
-                if (top.x - x).abs() < 0.01 && top.x == bottom.x && top.y == grid.top() && bottom.y == grid.bottom()
-            )),
+            crate::painted_grid(rig.h.output(), grid).iter().any(|(line, _)| (line - x).abs() < 0.01),
             "{editor} is missing the {snap} guide at tick {tick}"
         );
     }
@@ -91,6 +88,10 @@ fn triplet_guides_stay_while_their_divisions_stand_apart_and_edits_land_on_them(
     let (x, grid) = tick_x(&rig, "piano", 32);
     rig.click_at(pos2(x + 2.0, grid.center().y), json!({}));
     assert_eq!(notes(&rig).first().map(|n| n.0), Some(32));
+
+    rig.h.state_mut().piano.px_per_tick = 0.0625;
+    rig.frames(1);
+    assert_guides(&mut rig, "piano", "sixthbeat", [16, 32]);
 }
 
 #[test]
@@ -389,13 +390,13 @@ fn inspect_shows_the_snap_the_floating_windows_and_the_piano_rolls_switches() {
         rig.click(id);
     }
     let after = view(&mut rig);
-    assert_eq!((&after["snap"], &after["floating"]["mixer"], &after["floating"]["playlist"]), (&json!("sixthbeat"), &json!(true), &json!(false)));
+    assert_eq!((&after["snap"], &after["floating"]["mixer"], &after["floating"]["playlist"]), (&json!("step"), &json!(true), &json!(false)));
     let (piano, scale) = (&after["piano"], loopcraft_engine::pianoroll::SCALES[0].0);
     assert_eq!((&piano["tool"], &piano["scale"], &piano["root"], &piano["ghosts"]), (&json!("select"), &json!(scale), &json!(1), &json!(false)));
     // Dock all windows puts the mixer back; what the editors are set to stays.
     rig.run("view.arrange", json!({}));
     let docked = view(&mut rig);
-    assert_eq!((&docked["floating"]["mixer"], &docked["snap"], &docked["piano"]["tool"]), (&json!(false), &json!("sixthbeat"), &json!("select")));
+    assert_eq!((&docked["floating"]["mixer"], &docked["snap"], &docked["piano"]["tool"]), (&json!(false), &json!("step"), &json!("select")));
 
     // The playlist's tool is view state as well, and a new project leaves it in hand.
     assert_eq!(docked["arrange"]["tool"], "draw");
@@ -648,7 +649,7 @@ fn a_count_in_of_two_bars_in_three_four_waits_six_beats_and_keeps_nothing_played
 fn step_entry_writes_typed_notes_at_the_cursor_while_the_song_stands() {
     let mut rig = rig(bare());
     rig.run("options.stepEdit", json!({"on": true}));
-    for _ in 0..5 {
+    for _ in 0..3 {
         rig.click("snap");
     }
     assert_eq!(rig.app().session.view.snap, loopcraft_engine::views::Snap::Beat);
