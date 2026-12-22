@@ -794,10 +794,8 @@ mod tests {
         run(&mut s, "automation.add", json!({"target": {"type": "insert-pan", "insert": 4}, "place": true}));
         run(&mut s, "automation.add", json!({"target": {"type": "insert-volume", "insert": 2}, "place": true}));
         run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "place": true}));
-        s.edit().controllers = vec![
-            ControllerLink { channel: 0, cc: 7, target: Target::InsertVolume { insert: 2 }, smoothing: 0 },
-            ControllerLink { channel: 0, cc: 8, target: Target::ChannelPan { channel: 1 }, smoothing: 0 },
-        ];
+        s.edit().controllers =
+            vec![ControllerLink::new(0, 7, Target::InsertVolume { insert: 2 }), ControllerLink::new(0, 8, Target::ChannelPan { channel: 1 })];
         s.insert = 2;
 
         assert_eq!(run(&mut s, "mixer.moveInsert", json!({"to": 4})), json!({"insert": 4}));
@@ -840,7 +838,7 @@ mod tests {
         assert_eq!(p.automation.iter().map(|a| &a.target).collect::<Vec<_>>(), [&Target::InsertPan { insert: 4 }, &Target::Tempo]);
         let placed: Vec<_> = p.clips.iter().map(|c| &c.source).collect();
         assert_eq!(placed, [&ClipSource::Automation { index: 0 }, &ClipSource::Automation { index: 1 }]);
-        assert_eq!(p.controllers, [ControllerLink { channel: 0, cc: 8, target: Target::ChannelPan { channel: 1 }, smoothing: 0 }]);
+        assert_eq!(p.controllers, [ControllerLink::new(0, 8, Target::ChannelPan { channel: 1 })]);
         run(&mut s, "edit.undo", json!({}));
         assert_eq!((s.project.automation.len(), s.project.clips.len(), s.project.controllers.len()), (3, 3, 2));
         assert!(s.execute("mixer.removeInsert", &json!({"insert": 0})).is_err() && s.execute("mixer.removeInsert", &json!({"insert": 999})).is_err());
@@ -1366,7 +1364,7 @@ mod tests {
         }
         run(&mut s, "automation.add", json!({"target": {"type": "channel-param", "channel": 2, "param": 0}, "place": true}));
         let links = [param(0, 0), param(1, 0), mix(2), Target::EffectMix { insert: 3, slot: 1 }, Target::ChannelVolume { channel: 2 }];
-        s.edit().controllers = links.into_iter().zip(1..).map(|(target, cc)| ControllerLink { channel: 0, cc, target, smoothing: 0 }).collect();
+        s.edit().controllers = links.into_iter().zip(1..).map(|(target, cc)| ControllerLink::new(0, cc, target)).collect();
         let automated = |s: &Session| s.project.automation.iter().map(|a| a.target.clone()).collect::<Vec<_>>();
         let linked = |s: &Session| s.project.controllers.iter().map(|link| (link.cc, link.target.clone())).collect::<Vec<_>>();
         let placed = |s: &Session| s.project.clips.iter().map(|c| c.source.clone()).collect::<Vec<_>>();
@@ -1391,7 +1389,7 @@ mod tests {
         assert_eq!((automated(&s), placed(&s)), (vec![clap], vec![ClipSource::Automation { index: 0 }]));
         assert_eq!(linked(&s).len(), 3);
         // Pasting over a slot is replacing its plugin; resetting the track leaves none to name.
-        s.edit().controllers.push(ControllerLink { channel: 0, cc: 9, target: param(0, 3), smoothing: 0 });
+        s.edit().controllers.push(ControllerLink::new(0, 9, param(0, 3)));
         run(&mut s, "mixer.pasteEffect", json!({"insert": 2, "slot": 0}));
         assert_eq!(linked(&s).len(), 3, "a filter has no dry level");
         run(&mut s, "mixer.reset", json!({"insert": 2}));
@@ -1472,7 +1470,7 @@ mod tests {
         assert_eq!(driven(&s).0, [all[3].clone()]);
         // A controller link learned from tweaking a send names it the same way.
         let (d, e) = (at(&s, "d"), at(&s, "e"));
-        s.edit().controllers.push(ControllerLink { channel: 0, cc: 9, target: Target::SendLevel { insert: d, to: e }, smoothing: 0 });
+        s.edit().controllers.push(ControllerLink::new(0, 9, Target::SendLevel { insert: d, to: e }));
         run(&mut s, "mixer.moveInsert", json!({"insert": e, "to": 1}));
         assert_eq!(driven(&s), (vec![all[3].clone()], vec!["d>e".to_string()]));
     }

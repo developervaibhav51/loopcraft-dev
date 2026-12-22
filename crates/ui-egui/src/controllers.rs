@@ -52,9 +52,14 @@ pub(crate) struct State {
     waiting: usize,
     /// The tempo of an external clock, from when its clocks came.
     follower: Follower,
-    /// The smoothed links still gliding: their controller (MIDI channel, controller number) and
-    /// the value it last sent, which the parameter heads for.
-    glides: Vec<((u8, u8), f32)>,
+    glides: Vec<Glide>,
+}
+
+/// Keep the continuous position before a stepped parameter quantizes it.
+struct Glide {
+    instance: u64,
+    at: f64,
+    destination: MidiControl,
 }
 
 impl State {
@@ -198,13 +203,16 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
     }
     for control in controls {
         let source = (control.channel, control.cc);
-        if app.session.project.controllers.iter().any(|l| (l.channel, l.cc) == source && l.smoothing > 0) {
-            let glides = &mut app.controllers.glides;
-            match glides.iter_mut().find(|(at, _)| *at == source) {
-                Some(glide) => glide.1 = control.value,
-                None => glides.push((source, control.value)),
+        let glides = &mut app.controllers.glides;
+        let link = app.session.project.controllers.iter().find(|l| (l.channel, l.cc) == source);
+        if let Some(link) = link.filter(|l| l.smoothing > 0 && !app.session.controllers.awaiting(source)) {
+            if let Some(glide) = glides.iter_mut().find(|g| g.instance == link.instance) {
+                glide.destination = *control;
+            } else if let Some(at) = app.session.project.automation_level(&link.target) {
+                glides.push(Glide { instance: link.instance, at: f64::from(at), destination: *control });
             }
         } else {
+            glides.retain(|g| (g.destination.channel, g.destination.cc) != source);
             app.exec("controller.input", json!({"channel": control.channel, "cc": control.cc, "value": control.value}));
         }
     }
@@ -217,14 +225,15 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
 fn glide(app: &mut LoopcraftApp, dt: f32) -> bool {
     let remote = app.session.controllers.switches.midi_remote;
     let mut glides = std::mem::take(&mut app.controllers.glides);
-    glides.retain(|&((channel, cc), to)| {
-        let project = &app.session.project;
-        let Some(link) = project.controllers.iter().find(|l| remote && (l.channel, l.cc) == (channel, cc)) else { return false };
-        let at = project.automation_level(&link.target).unwrap_or(to);
-        let step = dt.max(0.0) * 1000.0 / link.smoothing.max(1) as f32;
-        let value = if (to - at).abs() <= step { to } else { at + step.copysign(to - at) };
-        app.exec("controller.input", json!({"channel": channel, "cc": cc, "value": value}));
-        value != to
+    glides.retain_mut(|g| {
+        let Some(link) = app.session.project.controllers.iter().find(|l| remote && l.instance == g.instance && l.smoothing > 0) else { return false };
+        let MidiControl { channel, cc, value } = g.destination;
+        let to = f64::from(value);
+        let step = f64::from(dt.max(0.0)) * 1000.0 / f64::from(link.smoothing);
+        // Frame durations arrive as f32. Snap the last rounding error to the exact endpoint.
+        g.at = if (to - g.at).abs() <= step + f64::from(f32::EPSILON) { to } else { g.at + step.copysign(to - g.at) };
+        app.exec("controller.input", json!({"channel": channel, "cc": cc, "value": g.at, "interpolated": true}));
+        g.at != to
     });
     app.controllers.glides = glides;
     !app.controllers.glides.is_empty()
@@ -598,7 +607,7 @@ mod tests {
         assert!(app.notice.contains("link it to Kick volume") && app.status.is_empty(), "a notice, not an error: {}", app.notice);
         let revision = app.session.revision;
         turn(&mut app, &[[0xB0, 7, 10], [0xB0, 7, 64], [0xB0, 7, 127]]);
-        assert_eq!(app.session.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 }, smoothing: 0 }]);
+        assert_eq!(app.session.project.controllers, [ControllerLink::new(0, 7, Target::ChannelVolume { channel: 1 })]);
         assert_eq!((volume(&app), app.session.revision), (1.0, revision + 1), "one command for the frame's sweep");
         announce(&mut app);
         assert_eq!(app.notice, "CC 7 (ch 1) now moves Kick volume");
@@ -609,7 +618,7 @@ mod tests {
         // The pitch wheel and other MIDI channels are controllers of their own.
         app.exec("controller.learn", json!({"target": {"type": "tempo"}}));
         turn(&mut app, &[[0xE2, 0x7F, 0x7F]]);
-        assert_eq!(app.session.project.controllers[1], ControllerLink { channel: 2, cc: PITCH_BEND, target: Target::Tempo, smoothing: 0 });
+        assert_eq!(app.session.project.controllers[1], ControllerLink::new(2, PITCH_BEND, Target::Tempo));
         assert_eq!(app.session.project.tempo, loopcraft_project::TEMPO_RANGE.1);
         turn(&mut app, &[[0xB1, 7, 127]]);
         assert_eq!(volume(&app), 0.0, "controller 7 on another MIDI channel is not the linked one");
@@ -650,10 +659,11 @@ mod tests {
         assert!(glide(&mut app, 0.016));
         let first = level(&app);
         assert!(first > 0.0 && first < 1.0, "one frame in: {first}");
-        for _ in 0..6 {
-            glide(&mut app, 0.016);
+        for _ in 0..5 {
+            assert!(glide(&mut app, 0.016));
         }
-        assert_eq!(level(&app), 1.0, "there after 112 ms");
+        assert!(!glide(&mut app, 0.004));
+        assert_eq!(level(&app), 1.0, "there after exactly 100 ms");
         assert!(!glide(&mut app, 0.016), "and still");
 
         // A link removed mid-glide stops its parameter where it is.
@@ -663,6 +673,70 @@ mod tests {
         app.exec("controller.unlink", json!({"link": 0}));
         assert!(!glide(&mut app, 0.016));
         assert_eq!(level(&app), stopped);
+    }
+
+    fn smoothed_cc(app: &mut LoopcraftApp, target: Target) {
+        app.exec("options.midiRemote", json!({"on": true}));
+        app.exec("controller.link", json!({"target": target, "cc": 7}));
+        app.exec("controller.smoothing", json!({"link": 0, "ms": 100}));
+    }
+
+    fn move_cc(app: &mut LoopcraftApp, value: f32) {
+        moved(app, &[MidiControl { channel: 0, cc: 7, value }]);
+    }
+
+    #[test]
+    fn a_smoothed_effect_switch_crosses_its_threshold_and_finishes() {
+        let mut app = LoopcraftApp::new(Session::default());
+        app.exec("mixer.addEffect", json!({"insert": 1, "kind": "reverb"}));
+        app.exec("mixer.effect", json!({"insert": 1, "slot": 0, "enabled": false}));
+        smoothed_cc(&mut app, Target::EffectEnabled { insert: 1, slot: 0 });
+        move_cc(&mut app, 1.0);
+        for frame in 1..=6 {
+            assert!(glide(&mut app, 0.016));
+            assert_eq!(app.session.project.mixer[1].effects[0].enabled, frame >= 4);
+        }
+        assert!(!glide(&mut app, 0.004));
+        assert!(app.session.project.mixer[1].effects[0].enabled);
+    }
+
+    #[test]
+    fn only_a_hardware_move_completes_learning_during_a_glide() {
+        let mut app = LoopcraftApp::new(Session::default());
+        smoothed_cc(&mut app, Target::ChannelVolume { channel: 1 });
+        move_cc(&mut app, 0.0);
+        app.exec("controller.learn", json!({"target": Target::Tempo}));
+        assert!(glide(&mut app, 0.016));
+        assert_eq!(app.session.controllers.learning.front(), Some(&Target::Tempo));
+        move_cc(&mut app, 1.0);
+        assert!(app.session.controllers.learning.is_empty());
+        assert_eq!(app.session.project.controllers[0].target, Target::Tempo);
+        assert!(!glide(&mut app, 0.016));
+    }
+
+    #[test]
+    fn replacing_loading_or_disabling_a_mapping_discards_its_glide() {
+        let mut app = LoopcraftApp::new(Session::default());
+        smoothed_cc(&mut app, Target::ChannelVolume { channel: 1 });
+        move_cc(&mut app, 0.0);
+        smoothed_cc(&mut app, Target::Tempo);
+        let tempo = app.session.project.tempo;
+        assert!(!glide(&mut app, 0.016));
+        assert_eq!(app.session.project.tempo, tempo);
+
+        move_cc(&mut app, 1.0);
+        let saved = serde_json::to_vec(&*app.session.project).unwrap();
+        app.session = Session::new(serde_json::from_slice(&saved).unwrap());
+        app.exec("options.midiRemote", json!({"on": true}));
+        assert!(!glide(&mut app, 0.016));
+        assert_eq!(app.session.project.tempo, tempo);
+
+        move_cc(&mut app, 1.0);
+        assert!(glide(&mut app, 0.016));
+        app.exec("controller.smoothing", json!({"link": 0, "ms": 0}));
+        move_cc(&mut app, 0.0);
+        assert!(!glide(&mut app, 0.016));
+        assert_eq!(app.session.project.automation_level(&Target::Tempo), Some(0.0));
     }
 
     /// The audio device plays `frames` (at 48 kHz, as the output's clock moves on) and the next

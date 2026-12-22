@@ -537,15 +537,42 @@ pub const PITCH_BEND: u8 = 128;
 
 /// A hardware controller driving a parameter: the control change `cc` (or [`PITCH_BEND`]) on MIDI
 /// channel `channel` (0..=15) moves `target` across its range.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ControllerLink {
     pub channel: u8,
     pub cc: u8,
     pub target: Target,
     /// How many milliseconds the parameter takes to glide across its whole range after the
     /// controller (at most [`MAX_SMOOTHING`]); 0 follows each value at once.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, deserialize_with = "load_smoothing", skip_serializing_if = "is_zero")]
     pub smoothing: u32,
+    /// Identifies a live mapping across project edits. New and loaded links get a fresh identity.
+    #[serde(skip, default = "next_instance")]
+    pub instance: u64,
+}
+
+impl ControllerLink {
+    pub fn new(channel: u8, cc: u8, target: Target) -> Self {
+        Self { channel, cc, target, smoothing: 0, instance: next_instance() }
+    }
+
+    /// Switching smoothing off ends the pending glide even if switched back on before a frame.
+    pub fn set_smoothing(&mut self, ms: u32) {
+        if ms == 0 && self.smoothing != 0 {
+            self.instance = next_instance();
+        }
+        self.smoothing = ms.min(MAX_SMOOTHING);
+    }
+}
+
+impl PartialEq for ControllerLink {
+    fn eq(&self, other: &Self) -> bool {
+        (self.channel, self.cc, &self.target, self.smoothing) == (other.channel, other.cc, &other.target, other.smoothing)
+    }
+}
+
+fn load_smoothing<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    Ok(u32::deserialize(deserializer)?.min(MAX_SMOOTHING))
 }
 
 /// The longest a [`ControllerLink`] smooths its controller's moves over, in milliseconds.

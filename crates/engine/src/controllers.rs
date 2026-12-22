@@ -94,7 +94,14 @@ pub const COMMANDS: &[Command] = &[
         "link (its place in the project's controllers), ms (how long it glides across the whole range; 0 follows at once; at most 5000)",
         smoothing,
     ),
-    no_history(cmd("controller.input", "Controller moved", "", "", "cc (0–127; 128 is the pitch wheel), value (0–1), channel? (MIDI channel 0–15)", input)),
+    no_history(cmd(
+        "controller.input",
+        "Controller moved",
+        "",
+        "",
+        "cc (0–127; 128 is the pitch wheel), value (0–1), channel? (MIDI channel 0–15), interpolated? (apply a glide frame without learning)",
+        input,
+    )),
     no_history(cmd(
         "controller.clock",
         "External clock",
@@ -208,17 +215,22 @@ impl Controllers {
         })
     }
 
+    /// Whether an incoming move can take the next waiting target.
+    pub fn awaiting(&self, source: (u8, u8)) -> bool {
+        !self.learning.is_empty() && self.learned != Some(source)
+    }
+
     /// What a move of the controller `source` (MIDI channel, controller number) learns, as
     /// `controller.input` takes it: the first parameter waiting, unless it is the controller the
     /// last link was learned from. `None` when nothing is learned, or when the parameter has left
     /// the project since (it is still taken from the queue).
     pub fn learn(&mut self, project: &Project, source: (u8, u8)) -> Option<ControllerLink> {
-        if self.learned == Some(source) {
+        if !self.awaiting(source) {
             return None;
         }
         let target = self.learning.pop_front()?;
         self.learned = Some(source);
-        project.automation_scale(&target).is_some().then_some(ControllerLink { channel: source.0, cc: source.1, target, smoothing: 0 })
+        project.automation_scale(&target).is_some().then_some(ControllerLink::new(source.0, source.1, target))
     }
 
     /// Another project: what was tweaked and what waited were the old one's.
@@ -487,7 +499,7 @@ pub fn relink(links: &mut Vec<ControllerLink>, link: ControllerLink) -> Result<u
 
 fn link(s: &mut Session, p: &Value) -> Result<Value> {
     let ((target, label), (channel, cc)) = (target(s, p)?, source(p)?);
-    Ok(json!({"link": connect(s, ControllerLink { channel, cc, target, smoothing: 0 })?, "label": label}))
+    Ok(json!({"link": connect(s, ControllerLink::new(channel, cc, target))?, "label": label}))
 }
 
 fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
@@ -509,7 +521,7 @@ fn smoothing(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(missing("controller link", i));
     }
     if let Some(link) = s.edit().controllers.get_mut(i) {
-        link.smoothing = ms;
+        link.set_smoothing(ms);
     }
     Ok(json!({"ms": ms}))
 }
@@ -519,7 +531,9 @@ fn input(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.controllers.switches.midi_remote {
         return Ok(json!({"ignored": true}));
     }
-    if let Some(link) = s.controllers.learn(&s.project, (channel, cc)) {
+    if flag(p, "interpolated")? != Some(true)
+        && let Some(link) = s.controllers.learn(&s.project, (channel, cc))
+    {
         connect(s, link)?;
     }
     let Some(target) = linked(&s.project, (channel, cc)) else {
@@ -615,7 +629,7 @@ mod tests {
         let kick = json!({"type": "channel-volume", "channel": 1});
         assert_eq!(run(&mut s, "controller.learn", json!({"target": kick})), json!({"waiting": 1, "label": "Kick volume"}));
         cc(&mut s, 7, 0.25);
-        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 }, smoothing: 0 }]);
+        assert_eq!(s.project.controllers, [ControllerLink::new(0, 7, Target::ChannelVolume { channel: 1 })]);
         assert!(volume(&s, 0) == 0.25 && s.controllers.learning.is_empty() && s.dirty);
         run(&mut s, "controller.link", json!({"target": {"type": "channel-param", "channel": 1, "param": drum::DECAY}, "cc": 74, "channel": 2}));
         run(&mut s, "controller.input", json!({"cc": 74, "channel": 2, "value": 1}));
@@ -697,6 +711,10 @@ mod tests {
         // Saved with the link, and left out (as before) when off.
         let saved = serde_json::to_value(&s.project.controllers).unwrap();
         assert_eq!(saved[0]["smoothing"], 100);
+        let mut oversized = serde_json::to_value(&*s.project).unwrap();
+        oversized["controllers"][0]["smoothing"] = json!(u32::MAX);
+        let loaded: Project = serde_json::from_value(oversized).unwrap();
+        assert_eq!(loaded.controllers[0].smoothing, MAX_SMOOTHING);
         let back: Vec<ControllerLink> = serde_json::from_value(saved).unwrap();
         assert_eq!(back, s.project.controllers);
         let old: ControllerLink = serde_json::from_value(json!({"channel": 0, "cc": 1, "target": {"type": "tempo"}})).unwrap();
