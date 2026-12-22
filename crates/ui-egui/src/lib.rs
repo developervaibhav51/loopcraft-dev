@@ -3596,6 +3596,9 @@ impl eframe::App for LoopcraftApp {
             host.idle();
         }
         self.drain_control(ctx);
+        if controllers::advance_glides(self, web_time::Instant::now()) {
+            ctx.request_repaint();
+        }
         self.send_program_changes();
         self.collect_screenshots(ctx);
         if !self.synthetic.is_empty() {
@@ -4994,6 +4997,30 @@ mod tests {
         app.recording = true;
         app.transport.playing = playing;
         app.record_audio();
+    }
+
+    #[test]
+    fn controllers_preserve_a_clipped_take_warning_while_the_volume_glides() {
+        let (app, dir) = app("clipped-glide");
+        let mut app = app.with_audio_recorder(Box::new(Input(true, std::rc::Rc::new(std::cell::Cell::new(1.0)), None)));
+        app.exec("options.midiRemote", json!({"on": true}));
+        let target = loopcraft_project::Target::ChannelVolume { channel: 1 };
+        app.exec("controller.link", json!({"target": target, "cc": 7}));
+        app.exec("controller.smoothing", json!({"link": 0, "ms": 5000}));
+        app.session.song_mode = true;
+        app.session.record_audio = true;
+        frame(&mut app, true);
+        controllers::moved(&mut app, &[midi::MidiControl { channel: 0, cc: 7, value: 0.0 }]);
+        frame(&mut app, false);
+        assert!(app.status.contains("clipped"), "{}", app.status);
+        let warning = app.status.clone();
+        app.notice = "Recording notice".into();
+        let before = app.session.project.automation_level(&target).unwrap();
+        assert!(controllers::advance_glides(&mut app, web_time::Instant::now() + std::time::Duration::from_secs(1)));
+        assert!(app.session.project.automation_level(&target).unwrap() < before);
+        assert_eq!(app.status, warning);
+        assert_eq!(app.notice, "Recording notice");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

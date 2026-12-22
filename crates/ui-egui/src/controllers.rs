@@ -12,6 +12,7 @@ use loopcraft_engine::pianoroll::InputSource;
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
 use loopcraft_project::{ClipSource, ControllerLink, MAX_SMOOTHING, Mapping, Project, ROOT_KEY};
 use serde_json::json;
+use web_time::Instant;
 
 use crate::midi::MidiControl;
 use crate::theme as t;
@@ -59,6 +60,7 @@ pub(crate) struct State {
 
 /// Keep the continuous position before a stepped parameter quantizes it.
 struct Glide {
+    updated: Instant,
     instance: u64,
     history_step: usize,
     start: f64,
@@ -203,7 +205,7 @@ impl LoopcraftApp {
 
 /// The controllers that moved on the MIDI inputs this frame, each where it stands by now: with
 /// remote control on, a linked one moves its parameter, and one that was waited for is linked.
-/// A link with a smoothing time only sets where its parameter heads: [`glide`] moves it there.
+/// A link with a smoothing time only sets where its parameter heads: [`advance_glides`] moves it there.
 pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
     if !app.session.controllers.switches.midi_remote {
         return;
@@ -217,6 +219,7 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
             let history_step = app.session.history_step();
             if let Some(glide) = glides.iter_mut().find(|g| g.instance == link.instance && g.history_step == history_step) {
                 if glide.destination.value != control.value {
+                    glide.updated = Instant::now();
                     glide.start = glide.at;
                     glide.progress = 0.0;
                     glide.destination = *control;
@@ -224,7 +227,7 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
                 }
             } else if let Some(at) = app.session.project.automation_level(&link.target) {
                 let at = f64::from(at);
-                glides.push(Glide { instance: link.instance, history_step, start: at, progress: 0.0, at, destination: *control, to });
+                glides.push(Glide { updated: Instant::now(), instance: link.instance, history_step, start: at, progress: 0.0, at, destination: *control, to });
             }
         } else {
             glides.retain(|g| (g.destination.channel, g.destination.cc) != source);
@@ -233,11 +236,11 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
     }
 }
 
-/// A frame of `dt` seconds of the smoothed links: each parameter moves toward where its
+/// Advance the smoothed links on the monotonic clock: each parameter moves toward where its
 /// controller was last put, reaching that value in the link's smoothing time, whether or not
 /// MIDI came this frame. A link removed (or remote control switched off) mid-glide stops where
 /// it is. Returns whether any still glides.
-fn glide(app: &mut LoopcraftApp, dt: f32) -> bool {
+pub(crate) fn advance_glides(app: &mut LoopcraftApp, now: Instant) -> bool {
     let remote = app.session.controllers.switches.midi_remote;
     let mut glides = std::mem::take(&mut app.controllers.glides);
     glides.retain_mut(|g| {
@@ -250,10 +253,16 @@ fn glide(app: &mut LoopcraftApp, dt: f32) -> bool {
         if to != g.to {
             (g.start, g.progress, g.to) = (g.at, 0.0, to);
         }
-        g.progress += f64::from(dt.max(0.0)) * 1000.0 / f64::from(link.smoothing);
-        // Frame durations arrive as f32. Snap the last rounding error to the exact endpoint.
+        let elapsed = now.duration_since(g.updated);
+        g.updated = now;
+        g.progress += elapsed.as_secs_f64() * 1000.0 / f64::from(link.smoothing);
+        // Snap the last rounding error to the exact endpoint.
         g.at = if g.progress >= 1.0 - f64::from(f32::EPSILON) { to } else { g.start + (to - g.start) * g.progress };
-        app.exec("controller.input", json!({"channel": channel, "cc": cc, "value": g.at, "interpolated": true}));
+        let params = json!({"channel": channel, "cc": cc, "value": g.at, "interpolated": true});
+        if let Err(e) = app.session.execute("controller.input", &params) {
+            app.status = e.to_string();
+            return false;
+        }
         g.at != to
     });
     app.controllers.glides = glides;
@@ -354,8 +363,8 @@ fn window(
 }
 
 pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
-    // Frames keep coming while a parameter glides, MIDI or not.
-    if glide(app, ctx.input(|i| i.stable_dt)) {
+    // MIDI received in this UI pass needs a logic pass to start its glide.
+    if !app.controllers.glides.is_empty() {
         ctx.request_repaint();
     }
     announce(app);
@@ -733,6 +742,30 @@ mod tests {
         app.exec("options.midiRemote", json!({"on": true}));
         app.exec("controller.link", json!({"target": target, "cc": 7}));
         app.exec("controller.smoothing", json!({"link": 0, "ms": 100}));
+    }
+
+    fn glide(app: &mut LoopcraftApp, seconds: f32) -> bool {
+        let Some(g) = app.controllers.glides.first() else { return false };
+        advance_glides(app, g.updated + std::time::Duration::from_secs_f32(seconds))
+    }
+
+    #[test]
+    fn a_glide_finishes_during_playback_without_a_ui_pass() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 0.016);
+        let app = rig.h.state_mut();
+        let target = Target::ChannelVolume { channel: 1 };
+        smoothed_cc(app, target.clone());
+        app.exec("controller.smoothing", json!({"link": 0, "ms": 5000}));
+        app.exec("transport.play", json!({}));
+        move_cc(app, 0.0);
+        assert!(glide(app, 0.016));
+        assert!(app.session.project.automation_level(&target).unwrap() > 0.0);
+        app.controllers.glides[0].updated = Instant::now() - std::time::Duration::from_secs(5);
+        let _ = rig.h.ctx.clone().run_logic(&egui::RawInput::default(), |ctx| {
+            eframe::App::logic(rig.h.state_mut(), ctx, &mut eframe::Frame::_new_kittest());
+        });
+        assert_eq!(rig.app().session.project.automation_level(&target), Some(0.0));
+        assert!(rig.app().controllers.glides.is_empty());
     }
 
     fn move_cc(app: &mut LoopcraftApp, value: f32) {
