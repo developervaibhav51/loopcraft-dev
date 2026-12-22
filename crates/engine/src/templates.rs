@@ -277,6 +277,49 @@ mod tests {
     }
 
     #[test]
+    fn file_new_starts_from_the_default_template_and_falls_back_when_it_is_gone() {
+        let mut s = Session::default();
+        assert_eq!(s.execute("file.new", &json!({})).unwrap(), Value::Null);
+        let basic = (*s.project).clone();
+        assert_eq!(basic.channels.len(), 4);
+
+        // A starter, as its menu entry opens it: Recording session still records audio.
+        s.execute("options.set", &json!({"default_template": "Mixing"})).unwrap();
+        s.execute("file.new", &json!({})).unwrap();
+        assert!(*s.project == mixing() && s.project.channels.is_empty() && s.project.mixer[8].name == "FX");
+        s.execute("options.set", &json!({"default_template": "Recording session"})).unwrap();
+        s.record_audio = false;
+        s.execute("file.new", &json!({})).unwrap();
+        assert!(*s.project == recording_session() && s.record_audio);
+
+        // One of the user's opens untitled; the built-in empty project wins over one of theirs named so.
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("transport.tempo", &json!({"bpm": 81})).unwrap();
+        s.execute("file.saveAsTemplate", &json!({"name": "Mine"})).unwrap();
+        s.execute("file.saveAsTemplate", &json!({"name": "empty"})).unwrap();
+        let mine = (*s.project).clone();
+        s.execute("options.set", &json!({"default_template": "Mine"})).unwrap();
+        s.path = Some("song.loopproj".into());
+        s.execute("file.new", &json!({})).unwrap();
+        assert!(*s.project == mine && s.path.is_none() && !s.dirty);
+        s.execute("options.set", &json!({"default_template": "empty"})).unwrap();
+        s.execute("file.new", &json!({})).unwrap();
+        assert!(s.project.channels.is_empty() && s.project.tempo == basic.tempo);
+
+        // Its file gone, New starts the basic project and says so; the choice stays.
+        s.execute("options.set", &json!({"default_template": "Mine"})).unwrap();
+        std::fs::remove_file(crate::autosave::data_dir().unwrap().join("templates").join(format!("Mine.{}", crate::PROJECT_EXTENSION))).unwrap();
+        let out = s.execute("file.new", &json!({})).unwrap();
+        assert!(out["warning"].as_str().unwrap().contains("'Mine' is gone") && *s.project == basic, "{out}");
+        assert_eq!(prefs::stored().default_template, "Mine");
+
+        // Back to basic (an empty name is basic too): as before.
+        assert_eq!(s.execute("options.set", &json!({"default_template": ""})).unwrap()["default_template"], "basic");
+        assert_eq!(s.execute("file.new", &json!({})).unwrap(), Value::Null);
+        assert_eq!(*s.project, basic);
+    }
+
+    #[test]
     fn the_plain_templates_still_open_and_an_unknown_one_says_what_there_is() {
         let mut s = Session::default();
         s.execute("file.newFromTemplate", &json!({})).unwrap();

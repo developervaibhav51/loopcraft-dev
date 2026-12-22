@@ -13,7 +13,7 @@ use std::sync::Arc;
 use egui::{Align2, Pos2, Rect, Sense, Ui, pos2, vec2};
 use loopcraft_audio::ClickSound;
 use loopcraft_engine::prefs::{self, Tab};
-use loopcraft_engine::{COMMANDS, Theme};
+use loopcraft_engine::{COMMANDS, Theme, templates};
 use loopcraft_midi::sync::SyncMessage;
 use loopcraft_project::PITCH_BEND;
 use serde_json::{Value, json};
@@ -1702,6 +1702,13 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     let display = Rect::from_min_size(display.min, vec2(96.0, display.height()));
     let hint = "Tempo of new projects: drag up or down";
     number(app, ui, "settings.general.tempo", display, "default_tempo", current, (1.0, 10.0, 522.0), |tempo| format!("{tempo:.0} BPM"), hint);
+    let mut templates: Vec<(String, Value)> = templates::names().into_iter().map(|name| (name.clone(), json!(name))).collect();
+    // One of the user's whose file is gone stays chosen, and says so.
+    if let Some(gone) = current["default_template"].as_str().filter(|name| !templates.iter().any(|(_, value)| value == *name)) {
+        templates.push((format!("{gone} (gone)"), json!(gone)));
+    }
+    let hint = "Default template: what File > New starts a project from";
+    choice(app, ui, "settings.general.template", rows.next(ui, "Default template"), "default_template", current, &templates, hint);
 
     toggle(
         app,
@@ -1833,6 +1840,24 @@ mod tests {
         assert_eq!(toggled(&rig), Some(false.into()));
         rig.click("settings.general.pianoRollAtClick");
         assert_eq!(toggled(&rig), Some(true.into()));
+    }
+
+    #[test]
+    fn the_default_template_chosen_in_general_opens_on_ctrl_n_after_asking_about_unsaved_work() {
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 0.1);
+        rig.run("transport.tempo", json!({"bpm": 93}));
+        rig.run("options.general", json!({}));
+        let mixing = templates::names().iter().position(|name| name == "Mixing").unwrap();
+        rig.click("settings.general.template");
+        rig.click(&format!("settings.general.template.{mixing}"));
+        assert_eq!(prefs::stored().default_template, "Mixing");
+        rig.click("settings.close");
+        rig.send("ui.key", json!({"key": "N", "ctrl": true}));
+        rig.frames(3);
+        assert!(rig.has("confirm.dontsave") && rig.app().session.project.tempo == 93.0, "unsaved work is asked about first");
+        rig.click("confirm.dontsave");
+        let session = &rig.app().session;
+        assert!(session.project.channels.is_empty() && session.project.mixer[1].name == "Drums" && !session.dirty, "{}", rig.app().status);
     }
 
     const METRONOME_PICKER: &str = "settings.audio.metronomeTrack";
