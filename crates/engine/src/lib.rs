@@ -398,7 +398,7 @@ pub struct Session {
     /// Notes cut or copied in the piano roll.
     pub(crate) clipboard: Vec<loopcraft_project::Note>,
     /// The steps of a channel rack row taken by `step.copyRow`.
-    pub(crate) steps: Vec<loopcraft_project::Note>,
+    pub(crate) steps: Option<Vec<loopcraft_project::Note>>,
     /// Clips cut or copied in the playlist.
     pub(crate) clips: arrange::Clipboard,
     /// The jumps that follow the marker held in the `marker.set` drag going on.
@@ -474,7 +474,7 @@ impl Session {
             taps: Vec::new(),
             autosaved: None,
             clipboard: Vec::new(),
-            steps: Vec::new(),
+            steps: None,
             clips: arrange::Clipboard::default(),
             marker_drag: None,
             effect_clip: None,
@@ -732,6 +732,7 @@ impl Session {
             self.view.arrange.armed = None;
             self.track_edits = self.track_edits.wrapping_add(1);
         }
+        self.controllers.retain_waiting(|target| routing::same_target(&self.project, &p, target));
         to.push((std::mem::replace(&mut self.project, p), label, moves_tracks, std::mem::replace(&mut self.pattern_ids, ids)));
         self.last_drag = None;
         self.scripts.stepped = self.scripts.stepped.wrapping_add(1);
