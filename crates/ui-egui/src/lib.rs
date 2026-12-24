@@ -3103,6 +3103,8 @@ mod tests {
     /// redo that a render placed meanwhile would have cleared): nothing is read of the history.
     #[test]
     fn a_take_cancelled_over_the_control_channel_counts_as_a_relist() {
+        // The session runs commands before there is an app: on settings of its own, the defaults.
+        crate::rig::scratch_data();
         let mut session = Session::default();
         session.execute("channel.step", &serde_json::json!({"channel": 0, "step": 4})).unwrap();
         session.execute("edit.undo", &serde_json::json!({})).unwrap();

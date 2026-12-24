@@ -1473,28 +1473,26 @@ fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
         assert!(rig.has("piano.dialog.density") && rig.has("piano.dialog.seed"));
     };
     let open = |rig: &mut Rig| open_row(rig, 2);
-    // The density in steps of a twentieth, and the seed to `seed`, by the dialog's keys: a
-    // bounded number of presses, so keys that stop working fail here rather than loop.
+    // The density and the seed typed into their fields, as a click on a field lets one do.
     let set = |rig: &mut Rig, density: f64, seed: f64| {
-        for _ in 0..40 {
-            let (at, key) = (param(rig, "density"), if param(rig, "density") < density { "more" } else { "less" });
-            if (at - density).abs() < 1e-6 {
-                break;
-            }
-            rig.click(&format!("piano.dialog.density.{key}"));
-        }
-        for _ in 0..200 {
-            let at = param(rig, "seed");
-            if at == seed {
-                break;
-            }
-            rig.click(&format!("piano.dialog.seed.{}", if at < seed { "more" } else { "less" }));
+        for (key, value) in [("density", density), ("seed", seed)] {
+            rig.click(&format!("piano.dialog.{key}"));
+            chord(rig, "ctrl", "A");
+            rig.text(&value.to_string());
+            rig.key("Tab");
         }
         let (density_at, seed_at) = (param(rig, "density"), param(rig, "seed"));
         assert!((density_at - density).abs() < 1e-6 && seed_at == seed, "density {density_at}, seed {seed_at}");
     };
     open(&mut rig);
     assert!(project(&rig) == before);
+    // The keys beside a field step it: the density by a twentieth, the seed by one.
+    let seed = param(&rig, "seed");
+    rig.click("piano.dialog.density.more");
+    rig.click("piano.dialog.seed.more");
+    assert_eq!((param(&rig, "density"), param(&rig, "seed")), (0.45, seed + 1.0));
+    rig.click("piano.dialog.density.less");
+    rig.click("piano.dialog.seed.less");
     // Assistive technology knows the two fields by their captions, with their values.
     for (name, value) in [("Density", 0.4), ("Seed", param(&rig, "seed"))] {
         assert_eq!(rig.h.get_by_label(name).accesskit_node().numeric_value(), Some(value), "{name}");
